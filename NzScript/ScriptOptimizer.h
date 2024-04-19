@@ -64,8 +64,8 @@ namespace AST {
 					ConstReduce(ctx, y.onFalse);
 				}
 			}
-			else MATCH(s, LambdaExpression) {
-				AS(s, LambdaExpression, y);
+			else MATCH(s, FunctionExpression) {
+				AS(s, FunctionExpression, y);
 				std::vector<Statement*> Statements;
 				for (auto& stat : y.Statements) {
 					if (stat->IsConst(ctx))

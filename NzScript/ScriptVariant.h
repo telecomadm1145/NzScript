@@ -11,7 +11,6 @@ struct Variant {
 	Variant(GC& gc, const char* value) : Type(DataType::String) {
 		Object = new GCString(gc, value);
 	}
-	// Variant(Variant* value) : Type(DataType::VariantPtr), VariantPtr(value) {}
 	union {
 		int Int;
 		long long Long = 0;
@@ -20,7 +19,6 @@ struct Variant {
 		GCObject* Object;
 		ScriptInternMethod InternMethod;
 		size_t Pointer;
-		// Variant* VariantPtr;
 	};
 	enum class DataType {
 		Null,
@@ -28,14 +26,9 @@ struct Variant {
 		Long,
 		Float,
 		Double,
-		IUnk_NotUsed,
-		IDisp_NotUsed,
 		Object,
-		Array_NotUsed,
-		Method_NotUsed,
 		InternMethod,
 		String,
-		VariantPtr_NotUsed,
 		ReturnPC,
 		FuncPC,
 		Ptr,
@@ -134,7 +127,9 @@ public:
 template <class T>
 T script_cast(Variant);
 template <class T>
-Variant script_cast(T);
+Variant script_cast(const T& t) {
+	return Variant{ t };
+}
 #pragma warning(push)
 #pragma warning(disable : 4244)
 template <>

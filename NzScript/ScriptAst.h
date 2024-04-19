@@ -3,6 +3,7 @@
 #include "ScriptVariant.h"
 #include "ScriptContext.h"
 #include "ScriptIr.h"
+#include <functional>
 
 namespace AST {
 	class Statement {
@@ -24,15 +25,12 @@ namespace AST {
 		void Emit(ir::Emitter& e) {
 			auto init_command = e.EmitOpI1(ir::Opcode::OP_PushN, 0); // 初始化栈
 
-
 			// 插入所有程序内的语句
-			for (auto stat : statements_) {
+			for (auto stat : statements_)
 				stat->Emit(e);
-			}
 
 			init_command.GetOperand() = static_cast<unsigned char>(e.LocalVariables.size()); // 由于已经插入了所有命令，现在可以获取本地变量的数量，并正确初始化栈
-
-			e.EmitOp(ir::Opcode::OP_Brk); // 终止程序运行，如果执行到末尾
+			e.EmitOp(ir::Opcode::OP_Brk);													 // 终止程序运行，如果执行到末尾
 		}
 		std::vector<Statement*> statements_;
 	};
@@ -52,11 +50,11 @@ namespace AST {
 			throw std::runtime_error("Invalid operation.");
 		}
 	};
-	class LambdaExpression : public Expression {
+	class FunctionExpression : public Expression {
 	public:
 		std::vector<std::string> Params;
 		std::vector<Statement*> Statements;
-		LambdaExpression(std::vector<std::string> Params, std::vector<Statement*> Statements)
+		FunctionExpression(std::vector<std::string> Params, std::vector<Statement*> Statements)
 			: Params(Params), Statements(Statements) {}
 		void Emit(ir::Emitter& em) override {
 			auto beg = em.Bytes.size();							 // 记录 Lambda 函数体开始
@@ -987,9 +985,8 @@ namespace AST {
 			: expressions(expression) {}
 
 		void Emit(ir::Emitter& em) override {
-			for (auto exp : expressions) {
+			for (auto exp : expressions)
 				exp->Emit(em);
-			}
 		}
 		std::vector<Statement*> expressions;
 	};
@@ -1003,9 +1000,8 @@ namespace AST {
 				expression_->Emit(em);
 				em.EmitOp(ir::Opcode::OP_Ret);
 			}
-			else {
+			else
 				em.EmitOp(ir::Opcode::OP_RetNull);
-			}
 		}
 		Expression* expression_;
 	};
@@ -1185,18 +1181,15 @@ private:
 
 	AST::Statement* parseStatement() {
 		auto stat = parseStatement_In();
-		match(Lexer::TokenType::Delimiter, ";");
+		match(";");
 		return stat;
 	}
 	AST::Statement* parseStatement_In() {
-		if (match(Lexer::TokenType::Identifier, "return")) {
-			AST::Expression* expression = parseExpression();
-			return new AST::ReturnStatement(expression);
-		}
-		else if (match(Lexer::TokenType::Identifier, "debugbreak")) {
+		if (match("return"))
+			return new AST::ReturnStatement(parseExpression());
+		else if (match("debugbreak"))
 			return new AST::BreakpointStatement();
-		}
-		else if (match(Lexer::TokenType::Identifier, "var")) {
+		else if (match("var")) {
 			auto res = new AST::AssignmentStatement();
 			res->scope = AST::AssignmentStatement::Scope::Global;
 			while (match(Lexer::TokenType::Identifier)) {
@@ -1211,7 +1204,7 @@ private:
 			}
 			return res;
 		}
-		else if (match(Lexer::TokenType::Identifier, "let")) {
+		else if (match("let")) {
 			auto res = new AST::AssignmentStatement();
 			res->scope = AST::AssignmentStatement::Scope::Local;
 			while (match(Lexer::TokenType::Identifier)) {
@@ -1226,63 +1219,61 @@ private:
 			}
 			return res;
 		}
-		else if (match(Lexer::TokenType::Identifier, "break")) {
+		else if (match("break"))
 			return new AST::BreakStatement();
-		}
-		else if (match(Lexer::TokenType::Identifier, "continue")) {
+		else if (match("continue"))
 			return new AST::ContinueStatement();
-		}
-		else if (match(Lexer::TokenType::Identifier, "throw")) {
+		else if (match("throw")) {
 			AST::Expression* expression = parseExpression();
 			if (expression != nullptr) {
 				return new AST::ThrowStatement(expression);
 			}
 		}
-		else if (match(Lexer::TokenType::Identifier, "if")) {
+		else if (match("if")) {
 			AST::Expression* condition = parseExpression();
 			if (condition != nullptr) {
 				AST::Statement* thenStatement = parseStatement();
 				if (thenStatement != nullptr) {
 					AST::Statement* elseStatement = nullptr;
-					if (match(Lexer::TokenType::Identifier, "else")) {
+					if (match("else")) {
 						elseStatement = parseStatement();
 					}
 					return new AST::IfStatement(condition, thenStatement, elseStatement);
 				}
 			}
 		}
-		else if (match(Lexer::TokenType::Identifier, "while")) {
-			auto openb = match(Lexer::TokenType::Delimiter, "(");
+		else if (match("while")) {
+			auto openb = match("(");
 			auto cond = parseExpression();
 			if (openb)
-				expect(Lexer::TokenType::Delimiter, ")");
+				expect(")");
 			if (cond != 0)
 				return new AST::WhileStatement(cond, parseStatement());
 		}
-		else if (match(Lexer::TokenType::Identifier, "for")) {
-			auto openb = match(Lexer::TokenType::Delimiter, "(");
+		else if (match("for")) {
+			auto openb = match("(");
 			auto a = parseExpression();
-			match(Lexer::TokenType::Delimiter, ";");
+			match(";");
 			auto b = parseExpression();
-			match(Lexer::TokenType::Delimiter, ";");
+			match(";");
 			auto c = parseExpression();
 			if (openb)
-				expect(Lexer::TokenType::Delimiter, ")");
+				expect(")");
 			return new AST::ForStatement(a, b, c, parseStatement());
 		}
-		else if (match(Lexer::TokenType::Identifier, "foreach")) {
-			auto openb = match(Lexer::TokenType::Delimiter, "(");
+		else if (match("foreach")) {
+			auto openb = match("(");
 			auto var = tokens_[position_].lexeme;
 			position_++;
-			match(Lexer::TokenType::Operator, ":");
+			match(":");
 			auto c = parseExpression();
 			if (openb)
-				expect(Lexer::TokenType::Delimiter, ")");
+				expect(")");
 			return new AST::RangeForStatement((std::string)var, c, parseStatement());
 		}
-		else if (match(Lexer::TokenType::Delimiter, "{")) {
+		else if (match("{")) {
 			std::vector<AST::Statement*> statements;
-			while (!match(Lexer::TokenType::Delimiter, "}")) {
+			while (!match("}")) {
 				auto old_pos = position_;
 				auto stat = parseStatement();
 				if (old_pos == position_)
@@ -1299,52 +1290,50 @@ private:
 	AST::Expression* parseExpression() {
 		return parseBinaryExpression();
 	}
-
 	AST::Expression* parseTernaryExpression() {
 		AST::Expression* condition = parsePrimaryExpression();
-		if (match(Lexer::TokenType::Operator, "?")) {
+		if (match("?")) {
 			AST::Expression* trueExpression = parseExpression();
-			if (match(Lexer::TokenType::Operator, ":")) {
+			if (match(":")) {
 				AST::Expression* falseExpression = parseExpression();
 				return new AST::TernaryExpression(condition, trueExpression, falseExpression);
 			}
 			else {
-				// Invalid expression
 				return trueExpression;
 			}
 		}
 		return condition;
 	}
 	AST::UnOp prefixUnopConvert(std::string_view sv) {
-		if (sv == "+") {
-			return AST::UnOp::Positive;
-		}
-		if (sv == "-") {
-			return AST::UnOp::Negative;
-		}
-		if (sv == "!") {
-			return AST::UnOp::Not;
-		}
-		if (sv == "~") {
-			return AST::UnOp::Bnot;
-		}
-		if (sv == "++") {
-			return AST::UnOp::Increase;
-		}
-		if (sv == "--") {
-			return AST::UnOp::Decrease;
-		}
+		static const std::unordered_map<std::string_view, AST::UnOp> prefixOpMap = {
+			{ "+", AST::UnOp::Positive },
+			{ "-", AST::UnOp::Negative },
+			{ "!", AST::UnOp::Not },
+			{ "~", AST::UnOp::Bnot },
+			{ "++", AST::UnOp::Increase },
+			{ "--", AST::UnOp::Decrease }
+		};
+
+		auto it = prefixOpMap.find(sv);
+		if (it != prefixOpMap.end())
+			return it->second;
+
 		return AST::UnOp::Nop;
 	}
+
 	AST::UnOp postfixUnopConvert(std::string_view sv) {
-		if (sv == "++") {
-			return AST::UnOp::PostfixIncrease;
-		}
-		if (sv == "--") {
-			return AST::UnOp::PostfixDecrease;
-		}
+		static const std::unordered_map<std::string_view, AST::UnOp> postfixOpMap = {
+			{ "++", AST::UnOp::PostfixIncrease },
+			{ "--", AST::UnOp::PostfixDecrease }
+		};
+
+		auto it = postfixOpMap.find(sv);
+		if (it != postfixOpMap.end())
+			return it->second;
+
 		return AST::UnOp::Nop;
 	}
+
 	AST::Expression* parsePrimaryExpression() {
 		AST::Expression* exp = 0;
 		auto op = prefixUnopConvert(tokens_[position_].lexeme);
@@ -1352,29 +1341,22 @@ private:
 			position_++;
 			return new AST::UnaryExpression(parsePrimaryExpression(), op);
 		}
-		if (match(Lexer::TokenType::Identifier, "function")) {
-			expect(Lexer::TokenType::Delimiter, "(");
+		if (match("function")) {
+			expect("(");
 			std::vector<std::string> parameters;
 			std::vector<AST::Statement*> statements;
-
-			// Parse function parameters
-			while (!match(Lexer::TokenType::Delimiter, ")")) {
-				// Assuming the lexer provides a method `getCurrentToken()` to get the current token
+			while (!match(")")) {
 				if (match(Lexer::TokenType::Identifier)) {
 					parameters.push_back(std::string(tokens_[position_ - 1].lexeme));
 				}
-				match(Lexer::TokenType::Delimiter, ",");
+				match(",");
 			}
-			expect(Lexer::TokenType::Delimiter, "{");
-			// Parse function statements
-			while (!match(Lexer::TokenType::Delimiter, "}")) {
-				// Assuming there is a method `parseStatement()` to parse individual statements
+			expect("{");
+			while (!match("}")) {
 				AST::Statement* statement = parseStatement();
 				statements.push_back(statement);
 			}
-
-			// Assuming there is a constructor for `AST::LambdaExpression` that takes the parameters and statements
-			exp = new AST::LambdaExpression(parameters, statements);
+			exp = new AST::FunctionExpression(parameters, statements);
 		}
 		else if (match(Lexer::TokenType::Identifier)) {
 			std::string_view identifier = tokens_[position_ - 1].lexeme;
@@ -1411,11 +1393,11 @@ private:
 			std::string sv = (std::string)tokens_[position_ - 1].lexeme;
 			exp = new AST::StringExpression(sv);
 		}
-		else if (match(Lexer::TokenType::Delimiter, "(")) {
+		else if (match("(")) {
 			exp = parseExpression();
-			expect(Lexer::TokenType::Delimiter, ")");
+			expect(")");
 		}
-		else if (match(Lexer::TokenType::Delimiter, ";")) {
+		else if (match(";")) {
 			return nullptr;
 		}
 		else {
@@ -1474,105 +1456,65 @@ private:
 		}
 	}
 	AST::BinOp opConvert(std::string_view sv) {
-		if (sv == "+") {
-			return AST::BinOp::Add;
+		static const std::unordered_map<std::string_view, AST::BinOp> opMap = {
+			{ "+", AST::BinOp::Add },
+			{ "-", AST::BinOp::Sub },
+			{ "*", AST::BinOp::Mul },
+			{ "/", AST::BinOp::Div },
+			{ ".", AST::BinOp::Member },
+			{ "!=", AST::BinOp::NotEqual },
+			{ "==", AST::BinOp::IsEqual },
+			{ ">", AST::BinOp::Greater },
+			{ "<", AST::BinOp::Lesser },
+			{ ">=", AST::BinOp::GreaterOrEqual },
+			{ "<=", AST::BinOp::LesserOrEqual },
+			{ "&", AST::BinOp::Band },
+			{ "|", AST::BinOp::Bor },
+			{ "&&", AST::BinOp::And },
+			{ "||", AST::BinOp::Or },
+			{ "^", AST::BinOp::Xor },
+			{ "@", AST::BinOp::Range },
+			{ "+=", AST::BinOp::AddMov },
+			{ "-=", AST::BinOp::SubMov },
+			{ "*=", AST::BinOp::MulMov },
+			{ "/=", AST::BinOp::DivMov },
+			{ "&=", AST::BinOp::BandMov },
+			{ "|=", AST::BinOp::BorMov },
+			{ "^=", AST::BinOp::XorMov }
+		};
+
+		auto it = opMap.find(sv);
+		if (it != opMap.end()) {
+			return it->second;
 		}
-		if (sv == "-") {
-			return AST::BinOp::Sub;
-		}
-		if (sv == "*") {
-			return AST::BinOp::Mul;
-		}
-		if (sv == "/") {
-			return AST::BinOp::Div;
-		}
-		if (sv == ".") {
-			return AST::BinOp::Member;
-		}
-		if (sv == "!=") {
-			return AST::BinOp::NotEqual;
-		}
-		if (sv == "==") {
-			return AST::BinOp::IsEqual;
-		}
-		if (sv == ">") {
-			return AST::BinOp::Greater;
-		}
-		if (sv == "<") {
-			return AST::BinOp::Lesser;
-		}
-		if (sv == ">=") {
-			return AST::BinOp::GreaterOrEqual;
-		}
-		if (sv == "<=") {
-			return AST::BinOp::LesserOrEqual;
-		}
-		if (sv == "&") {
-			return AST::BinOp::Band;
-		}
-		if (sv == "|") {
-			return AST::BinOp::Bor;
-		}
-		if (sv == "&&") {
-			return AST::BinOp::And;
-		}
-		if (sv == "||") {
-			return AST::BinOp::Or;
-		}
-		if (sv == "^") {
-			return AST::BinOp::Xor;
-		}
-		if (sv == "@") {
-			return AST::BinOp::Range;
-		}
-		if (sv == "+=") {
-			return AST::BinOp::AddMov;
-		}
-		if (sv == "-=") {
-			return AST::BinOp::SubMov;
-		}
-		if (sv == "*=") {
-			return AST::BinOp::MulMov;
-		}
-		if (sv == "/=") {
-			return AST::BinOp::DivMov;
-		}
-		if (sv == "&=") {
-			return AST::BinOp::BandMov;
-		}
-		if (sv == "|=") {
-			return AST::BinOp::BorMov;
-		}
-		if (sv == "^=") {
-			return AST::BinOp::XorMov;
-		}
+
 		return AST::BinOp::Nop;
 	}
 	AST::Expression* parseBinaryExpression(int precedence = 0) {
 		AST::Expression* left = parseTernaryExpression();
 
 		while (position_ < tokens_.size()) {
-			if (match(Lexer::TokenType::Delimiter, "(")) {
+			if (match("(")) {
 				std::vector<AST::Expression*> expressions{};
 				while (true) {
-					if (match(Lexer::TokenType::Delimiter, ")")) {
+					if (match(")")) {
 						left = new AST::CallExpression{ left, expressions };
 						break;
 					}
-					match(Lexer::TokenType::Delimiter, ",");
+					match(",");
 					expressions.push_back(parseExpression());
 				}
 			}
-			else if (match(Lexer::TokenType::Delimiter, "[")) {
+			else if (match("[")) {
 				if (getOperatorPrecedence(AST::BinOp::Index) <= precedence) {
 					position_--;
 					break;
 				}
 				auto index = parseExpression();
-				expect(Lexer::TokenType::Delimiter, "]");
+				expect("]");
 				left = new AST::BinaryExpression{ left, AST::BinOp::Index, index };
 			}
-			else if (match(Lexer::TokenType::Operator, "=")) {
+			else if (match("=")) {
 				if (getOperatorPrecedence(AST::BinOp::Mov) <= precedence) {
 					position_--;
 					break;
@@ -1589,12 +1531,9 @@ private:
 				if (binop == AST::BinOp::Nop)
 					break;
 				int operatorPrecedence = getOperatorPrecedence(binop);
-				if (operatorPrecedence <= precedence) {
+				if (operatorPrecedence <= precedence)
 					break;
-				}
-
 				position_++;
-
 				AST::Expression* right = parseBinaryExpression(operatorPrecedence);
 				left = new AST::BinaryExpression(left, binop, right);
 			}
@@ -1619,8 +1558,28 @@ private:
 
 		return false;
 	}
+	bool match(std::string_view lexeme) {
+		if (position_ < tokens_.size() && is_id(tokens_[position_].type) && tokens_[position_].lexeme == lexeme) {
+			position_++;
+			return true;
+		}
+
+		return false;
+	}
+	bool is_id(Lexer::TokenType tk) {
+		using Lexer::TokenType::Operator, Lexer::TokenType::Identifier, Lexer::TokenType::Delimiter;
+		return tk == Operator || tk == Identifier || tk == Delimiter;
+	}
 	void expect(Lexer::TokenType type, std::string_view lexeme) {
 		if (position_ < tokens_.size() && tokens_[position_].type == type && tokens_[position_].lexeme == lexeme) {
+			position_++;
+			return;
+		}
+		auto s = std::format("Expect \"{}\" however got a \"{}\".", lexeme, tokens_[position_].lexeme);
+		throw std::exception(s.c_str());
+	}
+	void expect(std::string_view lexeme) {
+		if (position_ < tokens_.size() && is_id(tokens_[position_].type) && tokens_[position_].lexeme == lexeme) {
 			position_++;
 			return;
 		}

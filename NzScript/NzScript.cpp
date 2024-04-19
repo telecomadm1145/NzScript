@@ -21,7 +21,6 @@ void startup() {
 	unsigned long mode = 0;
 	GetConsoleMode(hstdin, &mode);
 	mode = (mode | ENABLE_MOUSE_INPUT) & (~ENABLE_QUICK_EDIT_MODE);
-	// SetConsoleMode(hstdin, mode);
 	auto hstdout = GetStdHandle(STD_OUTPUT_HANDLE);
 	GetConsoleMode(hstdout, &mode);
 	mode = mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
@@ -47,20 +46,6 @@ int main() {
 	ScriptContext ctx{};
 	LoadBasic(ctx);
 	LoadCMath(ctx);
-	//{
-	//	ir::Emitter emit{};
-	//	emit.EmitOp(ir::OP_PushI4, 1);
-	//	emit.EmitOp(ir::OP_PushVar, "print");
-	//	emit.EmitOpI1(ir::OP_Call, 1);
-	//	emit.EmitOp(ir::OP_PushVar, "print");
-	//	emit.EmitOpI1(ir::OP_Call, 1);
-	//	emit.EmitOp(ir::OP_PushVar, "print");
-	//	emit.EmitOpI1(ir::OP_Call, 1);
-	//	emit.EmitOp(ir::OP_RetNull);
-	//	ir::Interpreter ip{ emit.Bytes, { emit.Strings.begin(), emit.Strings.end() } };
-	//	ip.Run(ctx);
-	//	return 0;
-	//}
 	startup();
 	GameBuffer buf{ [](const char* buf, size_t sz) {
 		std::cout.write(buf, sz);
@@ -101,7 +86,13 @@ int main() {
 				if (tok.lexeme == "function" ||
 					tok.lexeme == "var" ||
 					tok.lexeme == "let" ||
-					tok.lexeme == "debugbreak") {
+					tok.lexeme == "debugbreak" ||
+					tok.lexeme == "class"||
+					tok.lexeme == "prototype"||
+					tok.lexeme == "struct"||
+					tok.lexeme == "extern"||
+					tok.lexeme == "await"||
+					tok.lexeme == "async") {
 					clr = PredefinedColor::Keyword;
 					break;
 				}

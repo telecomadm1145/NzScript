@@ -83,7 +83,7 @@ public:
 		// Delete all unmarked objects
 		if (unmarked.size() == 0)
 			return;
-		std::cerr << "Erased " << unmarked.size() << " objects.\n";
+		//std::cerr << "Erased " << unmarked.size() << " objects.\n";
 		for (auto obj : unmarked) {
 			Objects.erase(obj);
 			delete obj;
