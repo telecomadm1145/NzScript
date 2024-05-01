@@ -1154,7 +1154,9 @@ namespace AST {
 		}
 	};
 }
-
+/// <summary>
+/// 这是一个主体是递归下降的解析器
+/// </summary>
 class Parser {
 public:
 	Parser(std::vector<Lexer::Token> tokens) : tokens_(tokens), position_(0) {}
@@ -1185,11 +1187,13 @@ private:
 		return stat;
 	}
 	AST::Statement* parseStatement_In() {
-		if (match("return"))
+		// here is a LL(1) branch
+		switch (tokens_[position_++].type) {
+		case Lexer::TokenType::ReturnKeyword:
 			return new AST::ReturnStatement(parseExpression());
-		else if (match("debugbreak"))
+		case Lexer::TokenType::DebugbreakKeyword:
 			return new AST::BreakpointStatement();
-		else if (match("var")) {
+		case Lexer::TokenType::VarKeyword: {
 			auto res = new AST::AssignmentStatement();
 			res->scope = AST::AssignmentStatement::Scope::Global;
 			while (match(Lexer::TokenType::Identifier)) {
@@ -1204,7 +1208,7 @@ private:
 			}
 			return res;
 		}
-		else if (match("let")) {
+		case Lexer::TokenType::LetKeyword: {
 			auto res = new AST::AssignmentStatement();
 			res->scope = AST::AssignmentStatement::Scope::Local;
 			while (match(Lexer::TokenType::Identifier)) {
@@ -1219,38 +1223,33 @@ private:
 			}
 			return res;
 		}
-		else if (match("break"))
+		case Lexer::TokenType::BreakKeyword:
 			return new AST::BreakStatement();
-		else if (match("continue"))
+		case Lexer::TokenType::ContinueKeyword:
 			return new AST::ContinueStatement();
-		else if (match("throw")) {
-			AST::Expression* expression = parseExpression();
-			if (expression != nullptr) {
-				return new AST::ThrowStatement(expression);
-			}
-		}
-		else if (match("if")) {
+		case Lexer::TokenType::ThrowKeyword:
+			return new AST::ThrowStatement(parseExpression());
+		case Lexer::TokenType::IfKeyword: {
 			AST::Expression* condition = parseExpression();
 			if (condition != nullptr) {
 				AST::Statement* thenStatement = parseStatement();
 				if (thenStatement != nullptr) {
 					AST::Statement* elseStatement = nullptr;
-					if (match("else")) {
+					if (match(Lexer::TokenType::ElseKeyword)) {
 						elseStatement = parseStatement();
 					}
 					return new AST::IfStatement(condition, thenStatement, elseStatement);
 				}
 			}
 		}
-		else if (match("while")) {
+		case Lexer::TokenType::WhileKeyword: {
 			auto openb = match("(");
 			auto cond = parseExpression();
 			if (openb)
 				expect(")");
-			if (cond != 0)
-				return new AST::WhileStatement(cond, parseStatement());
+			return new AST::WhileStatement(cond, parseStatement());
 		}
-		else if (match("for")) {
+		case Lexer::TokenType::ForKeyword: {
 			auto openb = match("(");
 			auto a = parseExpression();
 			match(";");
@@ -1261,7 +1260,7 @@ private:
 				expect(")");
 			return new AST::ForStatement(a, b, c, parseStatement());
 		}
-		else if (match("foreach")) {
+		case Lexer::TokenType::ForeachKeyword: {
 			auto openb = match("(");
 			auto var = tokens_[position_].lexeme;
 			position_++;
@@ -1271,17 +1270,21 @@ private:
 				expect(")");
 			return new AST::RangeForStatement((std::string)var, c, parseStatement());
 		}
-		else if (match("{")) {
-			std::vector<AST::Statement*> statements;
-			while (!match("}")) {
-				auto old_pos = position_;
-				auto stat = parseStatement();
-				if (old_pos == position_)
-					throw std::exception("Unexpected character.");
-				if (stat != nullptr)
-					statements.push_back(stat);
+		default:
+			if (match("{")) {
+				std::vector<AST::Statement*> statements;
+				while (!match("}")) {
+					auto old_pos = position_;
+					auto stat = parseStatement();
+					if (old_pos == position_)
+						throw std::exception("Unexpected character.");
+					if (stat != nullptr)
+						statements.push_back(stat);
+				}
+				return new AST::StatementBlock(statements);
 			}
-			return new AST::StatementBlock(statements);
+			position_--; // 撤销解析
+			break;
 		}
 		auto expr = parseExpression();
 		return new AST::OutNullStatement(expr);

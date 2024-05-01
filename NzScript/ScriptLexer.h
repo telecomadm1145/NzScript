@@ -1,6 +1,28 @@
 ﻿#pragma once
 #include <string>
 #include <vector>
+
+static const char* KeywordMap[]{
+	"function",
+	"debugbreak",
+	"class",
+	"prototype",
+	"struct",
+	"extern",
+	"await",
+	"async",
+	"for",
+	"var",
+	"let",
+	"while",
+	"if",
+	"break",
+	"continue",
+	"return",
+	"else",
+	"foreach",
+	"throw",
+};
 class Lexer {
 public:
 	enum class TokenType {
@@ -11,6 +33,26 @@ public:
 		Operator,
 		Delimiter,
 		Comment,
+		
+		FunctionKeyword,
+		DebugbreakKeyword,
+		ClassKeyword,
+		PrototypeKeyword,
+		StructKeyword,
+		ExternKeyword,
+		AwaitKeyword,
+		AsyncKeyword,
+		ForKeyword,
+		VarKeyword,
+		LetKeyword,
+		WhileKeyword,
+		IfKeyword,
+		BreakKeyword,
+		ContinueKeyword,
+		ReturnKeyword,
+		ElseKeyword,
+		ForeachKeyword,
+		ThrowKeyword,
 	};
 
 	struct Token {
@@ -129,6 +171,12 @@ private:
 		}
 
 		std::string_view lexeme = input_.substr(start, position_ - start);
+		auto ptr = std::find(KeywordMap, KeywordMap + _countof(KeywordMap), lexeme);
+		if (ptr != KeywordMap + _countof(KeywordMap))
+		{
+			auto ind = ptr - KeywordMap;
+			return Token((TokenType)((int)TokenType::Comment + 1 + ind), lexeme);
+		}
 		return Token(TokenType::Identifier, lexeme);
 	}
 	Token readNumber() {

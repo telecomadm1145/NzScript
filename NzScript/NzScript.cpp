@@ -83,33 +83,8 @@ int main() {
 			auto clr = PredefinedColor::None;
 			switch (tok.type) {
 			case Lexer::TokenType::Identifier: {
-				if (tok.lexeme == "function" ||
-					tok.lexeme == "var" ||
-					tok.lexeme == "let" ||
-					tok.lexeme == "debugbreak" ||
-					tok.lexeme == "class"||
-					tok.lexeme == "prototype"||
-					tok.lexeme == "struct"||
-					tok.lexeme == "extern"||
-					tok.lexeme == "await"||
-					tok.lexeme == "async") {
-					clr = PredefinedColor::Keyword;
-					break;
-				}
 				if (tok.lexeme == "_this") {
 					clr = PredefinedColor::Function;
-					break;
-				}
-				if (tok.lexeme == "for" ||
-					tok.lexeme == "while" ||
-					tok.lexeme == "if" ||
-					tok.lexeme == "break" ||
-					tok.lexeme == "continue" ||
-					tok.lexeme == "return" ||
-					tok.lexeme == "else" ||
-					tok.lexeme == "foreach" ||
-					tok.lexeme == "throw") {
-					clr = PredefinedColor::Ctrlflow;
 					break;
 				}
 				if (ctx.InternalFunctions.find(std::string(tok.lexeme)) != ctx.InternalFunctions.end()) {
@@ -146,6 +121,31 @@ int main() {
 				break;
 			}
 			default:
+				if (tok.lexeme == "function" ||
+					tok.lexeme == "var" ||
+					tok.lexeme == "let" ||
+					tok.lexeme == "debugbreak" ||
+					tok.lexeme == "class" ||
+					tok.lexeme == "prototype" ||
+					tok.lexeme == "struct" ||
+					tok.lexeme == "extern" ||
+					tok.lexeme == "await" ||
+					tok.lexeme == "async") {
+					clr = PredefinedColor::Keyword;
+					break;
+				}
+				if (tok.lexeme == "for" ||
+					tok.lexeme == "while" ||
+					tok.lexeme == "if" ||
+					tok.lexeme == "break" ||
+					tok.lexeme == "continue" ||
+					tok.lexeme == "return" ||
+					tok.lexeme == "else" ||
+					tok.lexeme == "foreach" ||
+					tok.lexeme == "throw") {
+					clr = PredefinedColor::Ctrlflow;
+					break;
+				}
 				break;
 			}
 			if (j == errorToken) {
