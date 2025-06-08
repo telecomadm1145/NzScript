@@ -2,12 +2,27 @@
 #include "ScriptVariant.h"
 #include <stack>
 #include <map>
+#include <unordered_map> // Ensure this is included for std::unordered_map
+
+// Forward declarations
+namespace AST {
+	class StructDefinitionStatement;
+	class Program;
+}
+
 using ScriptInternMethod = Variant::ScriptInternMethod;
 class ScriptContext {
 public:
 	std::unordered_map<std::string, ScriptInternMethod> InternalFunctions;
 	std::unordered_map<std::string, Variant> InternalConstants;
 	std::unordered_map<std::string, Variant> GlobalVars;
+
+	// Storage for struct definitions
+	std::unordered_map<std::string, AST::StructDefinitionStatement*> structDefinitions;
+	AST::Program* currentProgramAst = nullptr; // Pointer to the current program's AST root
+	// Maps an AST FunctionExpression node to its starting Program Counter in bytecode
+	std::unordered_map<AST::FunctionExpression*, size_t> functionStartPCs;
+
 	GC gc;
 	ScriptContext() {
 		InternalConstants["null"] = {};

@@ -138,6 +138,10 @@ namespace ir {
 		OP_MoveNext,
 		OP_BeginFor,
 
+		OP_DEF_STRUCT,   // Defines a new struct type
+		OP_NEW_OBJECT,   // Creates an instance of a struct/object
+		OP_CALL_METHOD,  // Calls a method on an object
+
 		// No operation
 		OP_Nop = 0xff,
 	};
@@ -261,6 +265,12 @@ namespace ir {
 			return "Throw";
 		case ir::OP_MoveNext:
 			return "MoveNext";
+		case ir::OP_DEF_STRUCT:
+			return "DefStruct";
+		case ir::OP_NEW_OBJECT:
+			return "NewObj";
+		case ir::OP_CALL_METHOD:
+			return "CallMthd";
 		default:
 			return "Unknown";
 		}

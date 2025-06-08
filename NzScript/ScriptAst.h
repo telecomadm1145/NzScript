@@ -6,6 +6,17 @@
 #include <functional>
 
 namespace AST {
+	struct VarDecl {
+		std::string name;
+		ScriptTypeEnum type = ScriptTypeEnum::TYPE_UNKNOWN; // Default type
+		Expression* initial_value = nullptr;
+	};
+
+	struct ParamDecl {
+		std::string name;
+		ScriptTypeEnum type = ScriptTypeEnum::TYPE_UNKNOWN; // Default type
+	};
+
 	class Statement {
 	public:
 		Statement() = default;
@@ -52,18 +63,34 @@ namespace AST {
 	};
 	class FunctionExpression : public Expression {
 	public:
-		std::vector<std::string> Params;
+		std::vector<ParamDecl> Params;
+		ScriptTypeEnum returnType = ScriptTypeEnum::TYPE_UNKNOWN; // Default type
 		std::vector<Statement*> Statements;
-		FunctionExpression(std::vector<std::string> Params, std::vector<Statement*> Statements)
-			: Params(Params), Statements(Statements) {}
+		bool is_method_ = false;
+
+		FunctionExpression(std::vector<ParamDecl> params, std::vector<Statement*> stmts, bool isMethod = false)
+			: Params(std::move(params)), Statements(std::move(stmts)), is_method_(isMethod) {}
+
 		void Emit(ir::Emitter& em) override {
+			// At the very beginning of Emit, before creating em2 or emitting any bytes for this function.
+			if (em.ctx != nullptr) {
+				em.ctx->functionStartPCs[this] = em.Bytes.size(); // Record current size as start PC
+			}
+
 			auto beg = em.Bytes.size();							 // 记录 Lambda 函数体开始
 			auto jump_across = em.EmitOp(ir::Opcode::OP_Jmp, 0); // 跳过 Lambda 函数体
 
 			// 隔离 Emitter
 			ir::Emitter em2{};
 			em2.ctx = em.ctx;
-			em2.Arguments = Params;
+			std::vector<std::string> paramNames;
+			if (this->is_method_) {
+				paramNames.push_back("$this");
+			}
+			for (const auto& p : Params) { // Params is std::vector<ParamDecl>
+				paramNames.push_back(p.name);
+			}
+			em2.Arguments = paramNames; // em2 is the local emitter for the function body
 			em2.Strings = em.Strings;
 			em2.Bytes = em.Bytes;
 
@@ -850,10 +877,35 @@ namespace AST {
 			return {};
 		}
 		virtual void Emit(ir::Emitter& em) {
-			for (auto arg : arguments) {
-				arg->Emit(em);
+			if (auto binOpExpr = dynamic_cast<AST::BinaryExpression*>(this->method)) {
+				if (binOpExpr->op == AST::BinOp::Member) {
+					// This is a potential method call: instance.method(args)
+
+					// 1. Emit the instance expression (e.g., variable, another expression)
+					binOpExpr->leftExpression_->Emit(em); // Instance pushed onto stack FIRST
+
+					// 2. Emit arguments
+					for (AST::Expression* arg : arguments) {
+						if (arg) arg->Emit(em);
+						else em.EmitOp(ir::Opcode::OP_PushNull); // Push null if arg is null
+					}
+
+					// 3. Get method name
+					std::string methodName = binOpExpr->rightExpression_->GetVariableName();
+
+					// 4. Emit OP_CALL_METHOD
+					em.EmitOp(ir::Opcode::OP_CALL_METHOD, methodName);
+					em.EmitI1(static_cast<unsigned char>(arguments.size()));
+					return; // Important: exit after handling method call
+				}
 			}
-			method->Emit(em);
+
+			// Default behavior for regular function calls (existing logic)
+			for (auto arg : arguments) {
+				if (arg) arg->Emit(em);
+				else em.EmitOp(ir::Opcode::OP_PushNull);
+			}
+			this->method->Emit(em); // Pushes function object/pointer
 			em.EmitOpI1(ir::Opcode::OP_Call, static_cast<unsigned char>(arguments.size()));
 		}
 		~CallExpression() {
@@ -1130,27 +1182,155 @@ namespace AST {
 			Global,
 			Local,
 		} scope;
-		std::vector<std::pair<std::string, Expression*>> initials;
+		std::vector<VarDecl> initials;
 		void Emit(ir::Emitter& em) override {
-			for (auto& [name, init] : initials) {
+			for (auto& var_decl : initials) {
 				if (scope == Scope::Global) {
 					if (em.ctx != nullptr)
-						em.ctx->GlobalVars[name];
-					if (init != 0)
-						init->Emit(em);
+						em.ctx->GlobalVars[var_decl.name];
+					if (var_decl.initial_value != 0)
+						var_decl.initial_value->Emit(em);
 					else
 						em.EmitOp(ir::Opcode::OP_PushNull);
-					em.EmitOp(ir::Opcode::OP_StoreGlobalVar, name);
+					em.EmitOp(ir::Opcode::OP_StoreGlobalVar, var_decl.name);
 				}
 				else {
-					if (init != 0)
-						init->Emit(em);
+					if (var_decl.initial_value != 0)
+						var_decl.initial_value->Emit(em);
 					else
 						em.EmitOp(ir::Opcode::OP_PushNull);
-					em.EmitOpStoreVar(name);
+					em.EmitOpStoreVar(var_decl.name);
 				}
 			}
 			em.EmitOpI1(ir::Opcode::OP_Popn, static_cast<unsigned char>(initials.size()));
+		}
+	};
+
+	class NewExpression : public Expression {
+	public:
+		std::string typeName;
+		std::vector<Expression*> arguments; // For constructor arguments, empty for now
+
+		NewExpression(std::string nameOfType, std::vector<Expression*> args)
+			: typeName(std::move(nameOfType)), arguments(std::move(args)) {}
+
+		~NewExpression() override {
+			for (auto arg : arguments) {
+				if (arg != nullptr) {
+					delete arg;
+				}
+			}
+		}
+
+		// Override Emit - stub for now
+		void Emit(ir::Emitter& em) override {
+			// For OP_NEW_OBJECT:
+			// Operand 1: Type Name (string ID)
+			// Operand 2: Number of arguments (unsigned char) (0 for now)
+
+			// Argument expressions would be emitted here if they were supported:
+			// for (auto arg : arguments) {
+			//    if (arg) arg->Emit(em); else em.EmitOp(ir::Opcode::OP_PushNull); // Or handle error
+			// }
+
+			em.EmitOp(ir::Opcode::OP_NEW_OBJECT, this->typeName);
+			em.EmitI1(static_cast<unsigned char>(this->arguments.size())); // Currently 0
+		}
+
+		// Override Eval - stub for now
+		Variant Eval(ScriptContext& ctx) override {
+			auto it = ctx.structDefinitions.find(this->typeName);
+			if (it == ctx.structDefinitions.end()) {
+				throw std::runtime_error("Struct type not found: " + this->typeName);
+			}
+			AST::StructDefinitionStatement* definition = it->second;
+
+			// Create StructInstance (requires ScriptVariant.h to be included)
+			StructInstance* instance = new StructInstance(ctx.gc, this->typeName);
+			Variant instanceVar;
+			instanceVar.Type = Variant::DataType::Object;
+			instanceVar.Object = instance; // GC should handle it
+
+			// Initialize fields from definition (including evaluating default initializers)
+			for (const auto& member_decl : definition->members) {
+				if (member_decl.initial_value != nullptr) {
+					instance->Set(member_decl.name, member_decl.initial_value->Eval(ctx));
+				} else {
+					// Initialize to NullVariant or type-specific default if desired
+					instance->Set(member_decl.name, NullVariant);
+				}
+			}
+
+			// Handle constructor arguments (currently none)
+			// if (!this->arguments.empty()) { ... }
+
+			return instanceVar;
+		}
+
+		// Override IsLeftValue - new expression is not an L-value
+		bool IsLeftValue() override {
+			return false;
+		}
+
+		// Override IsConst - new expression is not const
+		bool IsConst(ScriptContext& ctx) override {
+			return false;
+		}
+
+		// GetVariableName and EmitSet are not typically relevant for NewExpression
+		// but are virtual in Expression. Provide basic stubs.
+		std::string GetVariableName() override {
+			 throw std::runtime_error("GetVariableName not applicable to NewExpression.");
+		}
+		void EmitSet(ir::Emitter& em, Expression* tgt) override {
+			 throw std::runtime_error("EmitSet not applicable to NewExpression.");
+		}
+	};
+
+	class StructDefinitionStatement : public Statement {
+	public:
+		std::string name;
+		std::vector<VarDecl> members; // Using existing VarDecl for members
+		std::vector<std::pair<std::string, AST::FunctionExpression*>> methods;
+
+		StructDefinitionStatement(std::string structName,
+                                std::vector<VarDecl> memberList,
+                                std::vector<std::pair<std::string, AST::FunctionExpression*>> methodList)
+            : name(std::move(structName)),
+              members(std::move(memberList)),
+              methods(std::move(methodList)) {}
+
+		~StructDefinitionStatement() override {
+            for (auto& method_pair : methods) {
+                if (method_pair.second != nullptr) {
+                    delete method_pair.second; // StructDefinition owns its method ASTs
+                }
+            }
+            // Note: VarDecl initial_value expressions are owned by their creator,
+            // typically the parser which might put them in a general cleanup list,
+            // or they are owned by a parent Expression node if part of a larger expression.
+        }
+
+		// Override Emit - for now, it can be a stub or throw.
+		// Actual IR emission will be handled in a later plan step.
+		void Emit(ir::Emitter& em) override {
+			// OP_DEF_STRUCT <struct_name_str_idx>
+			// The runtime behavior of OP_DEF_STRUCT will involve looking up this AST node
+			// via the ScriptContext to get full field information.
+			em.EmitOp(ir::Opcode::OP_DEF_STRUCT, this->name);
+		}
+
+		// Override IsConst - for now, can return false or assess based on members.
+		// Let's assume struct definitions are not 'const' in the expression sense.
+		bool IsConst(ScriptContext& ctx) override {
+			return false;
+		}
+
+		// Adding Eval method for StructDefinitionStatement
+		Variant Eval(ScriptContext& ctx) override {
+			// Register this definition with the context
+			ctx.structDefinitions[this->name] = this;
+			return NullVariant; // Definitions typically don't evaluate to a value
 		}
 	};
 }
@@ -1179,6 +1359,157 @@ private:
 	std::vector<Lexer::Token> tokens_;
 	size_t position_;
 
+	AST::FunctionExpression* parseFunctionDefinitionNode(bool isMethodContext = false) {
+		// Assumes 'function' keyword has just been matched by the caller if this is for standalone.
+		// For methods, the caller (parseStructDefinition) will match 'function'.
+
+		if (!match("(")) { // Parameters start with '('
+			 throw std::runtime_error("Expected '(' after function name or keyword.");
+		}
+
+		std::vector<AST::ParamDecl> parameters;
+		if (!match(")")) { // If not ')', then there are parameters
+			do {
+				if (match(Lexer::TokenType::Identifier)) {
+					std::string paramName = std::string(tokens_[position_ - 1].lexeme);
+					ScriptTypeEnum paramType = parseTypeAnnotation();
+					parameters.push_back({paramName, paramType});
+				} else {
+					throw std::runtime_error("Expected parameter name in function definition.");
+				}
+			} while (match(","));
+			if (!match(")")) {
+				throw std::runtime_error("Expected ')' or ',' in function parameter list.");
+			}
+		}
+		// At this point, ')' has been consumed for the parameter list.
+
+		ScriptTypeEnum funcReturnType = parseTypeAnnotation(); // Parse optional return type
+
+		if (!match("{")) { // Body starts with '{'
+			throw std::runtime_error("Expected '{' for function body.");
+		}
+
+		std::vector<AST::Statement*> statements;
+		while (!match("}")) { // Until '}' for body
+			if (position_ >= tokens_.size()) {
+				throw std::runtime_error("Expected '}' to close function body, but reached end of tokens.");
+			}
+			AST::Statement* statement = parseStatement(); // Use the main statement parser
+			if (statement) {
+				statements.push_back(statement);
+			} else if (position_ < tokens_.size() && tokens_[position_].lexeme == "}") {
+				// allow, loop will terminate
+			} else if (position_ < tokens_.size() && tokens_[position_].lexeme == ";") {
+				// Skip empty statements inside function body
+				match(";");
+			}
+			 else {
+				 if (position_ < tokens_.size()) {
+					 throw std::runtime_error("Unexpected token in function body: " + std::string(tokens_[position_].lexeme));
+				 } else {
+					 throw std::runtime_error("Reached end of tokens while parsing function body, '}' expected.");
+				 }
+			 }
+
+		}
+		// '}' for body has been consumed.
+
+		AST::FunctionExpression* funcExpNode = new AST::FunctionExpression(parameters, statements, isMethodContext);
+		funcExpNode->returnType = funcReturnType;
+		return funcExpNode;
+	}
+
+	AST::Statement* parseStructDefinition() {
+		// 'struct' keyword is assumed to be matched by the caller.
+		if (!match(Lexer::TokenType::Identifier)) {
+			// Expected struct name
+			throw std::runtime_error("Expected struct name after 'struct' keyword.");
+		}
+		std::string structName = std::string(tokens_[position_ - 1].lexeme);
+
+		if (!match("{")) {
+			throw std::runtime_error("Expected '{' after struct name.");
+		}
+
+		std::vector<AST::VarDecl> members;
+		std::vector<std::pair<std::string, AST::FunctionExpression*>> methods;
+
+		while (!match("}")) {
+			if (position_ >= tokens_.size()) {
+				throw std::runtime_error("Expected '}' to close struct definition, but reached end of tokens.");
+			}
+
+			if (tokens_[position_].lexeme == "function") {
+				match("function");
+				if (!match(Lexer::TokenType::Identifier)) {
+					throw std::runtime_error("Expected method name after 'function' keyword in struct.");
+				}
+				std::string methodName = std::string(tokens_[position_ - 1].lexeme);
+				AST::FunctionExpression* methodNode = parseFunctionDefinitionNode(true); // Pass true for isMethodContext
+				methods.push_back({methodName, methodNode});
+				// No semicolon after method body's '}'
+			} else if (tokens_[position_].type == Lexer::TokenType::Identifier) {
+				// This check is important to ensure we don't misinterpret other keywords as field names.
+				// However, `match(Lexer::TokenType::Identifier)` below will consume it.
+				std::string memberName = std::string(tokens_[position_].lexeme);
+				position_++; // Consume identifier for memberName
+
+				ScriptTypeEnum memberType = parseTypeAnnotation();
+				AST::Expression* initializer = nullptr;
+				if (match(Lexer::TokenType::Operator, "=")) {
+					initializer = parseExpression();
+				}
+				members.push_back({memberName, memberType, initializer});
+
+				if (!match(";")) {
+					if (position_ < tokens_.size() && tokens_[position_].lexeme != "}") {
+						 throw std::runtime_error("Expected ';' after struct field declaration.");
+					} else if (position_ >= tokens_.size()){
+						 throw std::runtime_error("Expected ';' after struct field declaration, found EOF.");
+					}
+				}
+			} else if (tokens_[position_].lexeme == "}") {
+				// This case handles an empty line just before the closing brace of a struct.
+				// The loop condition `!match("}")` will then correctly consume the brace and exit.
+				break;
+			}
+			else {
+				throw std::runtime_error("Unexpected token in struct definition: " + std::string(tokens_[position_].lexeme));
+			}
+		}
+		// The '}' is consumed by the match("}") in the while condition that breaks the loop.
+
+		return new AST::StructDefinitionStatement(structName, members, methods);
+	}
+
+	ScriptTypeEnum parseTypeAnnotation() {
+		if (position_ < tokens_.size() && tokens_[position_].lexeme == ":") {
+			match(":"); // Consume ':'
+			if (position_ < tokens_.size() && tokens_[position_].type == Lexer::TokenType::Identifier) {
+				std::string typeName = std::string(tokens_[position_].lexeme);
+				position_++; // Consume type identifier
+
+				// Simple mapping for prototype
+				if (typeName == "int") return ScriptTypeEnum::TYPE_INT;
+				if (typeName == "long") return ScriptTypeEnum::TYPE_LONG;
+				if (typeName == "float") return ScriptTypeEnum::TYPE_FLOAT;
+				if (typeName == "double") return ScriptTypeEnum::TYPE_DOUBLE;
+				if (typeName == "string") return ScriptTypeEnum::TYPE_STRING;
+				if (typeName == "object") return ScriptTypeEnum::TYPE_OBJECT;
+				if (typeName == "array") return ScriptTypeEnum::TYPE_ARRAY;
+				if (typeName == "function") return ScriptTypeEnum::TYPE_FUNCTION;
+				if (typeName == "void") return ScriptTypeEnum::TYPE_VOID;
+				// Add more types as needed
+				return ScriptTypeEnum::TYPE_UNKNOWN; // Or throw error for unrecognized type
+			}
+			// ':' was present but no type identifier followed. Could be an error or just TYPE_UNKNOWN.
+			// For prototyping, let's be lenient.
+			return ScriptTypeEnum::TYPE_UNKNOWN;
+		}
+		return ScriptTypeEnum::TYPE_UNKNOWN; // No ':' found, so no type annotation
+	}
+
 	AST::Statement* parseStatement() {
 		auto stat = parseStatement_In();
 		match(";");
@@ -1194,11 +1525,12 @@ private:
 			res->scope = AST::AssignmentStatement::Scope::Global;
 			while (match(Lexer::TokenType::Identifier)) {
 				auto name = std::string(tokens_[position_ - 1].lexeme);
-				AST::Expression* expr = 0;
+				ScriptTypeEnum type = parseTypeAnnotation(); // Parse optional type
+				AST::Expression* expr = nullptr;
 				if (match(Lexer::TokenType::Operator, "=")) {
 					expr = parseExpression();
 				}
-				res->initials.push_back({ name, expr });
+				res->initials.push_back({ name, type, expr });
 				if (!match(Lexer::TokenType::Delimiter, ","))
 					break;
 			}
@@ -1209,15 +1541,19 @@ private:
 			res->scope = AST::AssignmentStatement::Scope::Local;
 			while (match(Lexer::TokenType::Identifier)) {
 				auto name = std::string(tokens_[position_ - 1].lexeme);
-				AST::Expression* expr = 0;
+				ScriptTypeEnum type = parseTypeAnnotation(); // Parse optional type
+				AST::Expression* expr = nullptr;
 				if (match(Lexer::TokenType::Operator, "=")) {
 					expr = parseExpression();
 				}
-				res->initials.push_back({ name, expr });
+				res->initials.push_back({ name, type, expr });
 				if (!match(Lexer::TokenType::Delimiter, ","))
 					break;
 			}
 			return res;
+		}
+		else if (match("struct")) { // Check for 'struct' keyword
+			return parseStructDefinition();
 		}
 		else if (match("break"))
 			return new AST::BreakStatement();
@@ -1341,22 +1677,28 @@ private:
 			position_++;
 			return new AST::UnaryExpression(parsePrimaryExpression(), op);
 		}
-		if (match("function")) {
-			expect("(");
-			std::vector<std::string> parameters;
-			std::vector<AST::Statement*> statements;
-			while (!match(")")) {
-				if (match(Lexer::TokenType::Identifier)) {
-					parameters.push_back(std::string(tokens_[position_ - 1].lexeme));
-				}
-				match(",");
+		if (match("function")) { // 'function' keyword for standalone function expression
+			exp = parseFunctionDefinitionNode(false); // Pass false for isMethodContext
+		}
+		else if (match("new")) { // Check for 'new' keyword
+			if (!match(Lexer::TokenType::Identifier)) {
+				throw std::runtime_error("Expected type name after 'new' keyword.");
 			}
-			expect("{");
-			while (!match("}")) {
-				AST::Statement* statement = parseStatement();
-				statements.push_back(statement);
+			std::string typeName = std::string(tokens_[position_ - 1].lexeme);
+
+			if (!match("(")) {
+				throw std::runtime_error("Expected '(' after type name in new expression.");
 			}
-			exp = new AST::FunctionExpression(parameters, statements);
+
+			std::vector<AST::Expression*> arguments; // Empty for now
+			// TODO: In the future, parse arguments here if any.
+			// For now, we just expect an immediate closing parenthesis.
+
+			if (!match(")")) {
+				throw std::runtime_error("Expected ')' to close argument list in new expression.");
+			}
+
+			exp = new AST::NewExpression(typeName, arguments);
 		}
 		else if (match(Lexer::TokenType::Identifier)) {
 			std::string_view identifier = tokens_[position_ - 1].lexeme;

@@ -1,5 +1,20 @@
 ﻿#pragma once
 #include "ScriptGC.h"
+
+enum ScriptTypeEnum
+{
+	TYPE_UNKNOWN = 0,
+	TYPE_VOID,
+	TYPE_INT,
+	TYPE_LONG,
+	TYPE_FLOAT,
+	TYPE_DOUBLE,
+	TYPE_STRING,
+	TYPE_OBJECT,
+	TYPE_ARRAY,
+	TYPE_FUNCTION,
+};
+
 struct Variant {
 	using ScriptInternMethod = struct Variant (*)(class ScriptContext&, std::vector<struct Variant>&);
 	Variant() = default;
@@ -124,6 +139,31 @@ public:
 		return Variants[index];
 	}
 };
+
+// Forward declare ScriptContext if needed for any methods, though likely not for this structure.
+// class ScriptContext;
+
+class StructInstance : public ScriptObject {
+public:
+	std::string typeName;
+
+	StructInstance(GC& gc, std::string name)
+		: ScriptObject(gc), typeName(std::move(name)) {
+		// You could potentially add a hidden field to 'Fields' as well if desired,
+		// e.g., Fields["__type__"] = Variant(gc, typeName.c_str());
+		// But having a dedicated C++ member is cleaner for C++ side.
+	}
+
+	// Override GetType to provide more specific RTTI if needed by the GC or other systems.
+	// This helps distinguish StructInstance from a base ScriptObject.
+	const std::type_info& GetType() const noexcept override {
+		return typeid(StructInstance);
+	}
+
+	// Add any other methods specific to StructInstance if they come up,
+	// but for now, it primarily uses ScriptObject's field management.
+};
+
 template <class T>
 T script_cast(Variant);
 template <class T>

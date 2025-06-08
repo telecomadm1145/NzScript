@@ -370,6 +370,9 @@ int main() {
 							//	em.Bytes.clear();
 							//}
 							if (!em.Bytes.empty()) {
+								// Before running, set the current AST program in the context
+								ctx.currentProgramAst = exp;
+
 								ir::Interpreter ip(em.Bytes, { em.Strings.begin(), em.Strings.end() });
 								try {
 									ip.Disasm();
@@ -385,10 +388,12 @@ int main() {
 									std::cout << "\u001b[38;2;255;40;40m" << ex.what() << "\u001b[38;2;255;255;255m\n"
 											  << "在 解释器 PC -> " << std::hex << ip.GetPC() << std::dec << "\n";
 								}
+								// Clear currentProgramAst after execution if appropriate
+								ctx.currentProgramAst = nullptr;
 							}
 						}
-						if (exp != 0)
-							delete exp;
+						if (exp != 0) // AST Program deletion should be handled carefully, maybe not here if context still might use it
+							delete exp; // For now, keeping it as is.
 						ctx.gc.Collect();
 						std::cin.get();
 						std::cin.clear();

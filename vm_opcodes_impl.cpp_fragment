@@ -1,0 +1,114 @@
+// This is a conceptual fragment. These case statements should be integrated
+// into the actual VM execution loop (e.g., within ir::Interpreter::Run in ScriptJit.h or similar).
+
+/*
+// Assumed helper functions/members within the VM execution class:
+// unsigned char ReadBytePC() { return bytecode_[pc_++]; }
+// int ReadIntPC() { int val = *(int*)&bytecode_[pc_]; pc_ += sizeof(int); return val; }
+// std::string GetStringFromPool(int index) { return string_pool_from_emitter_[index]; }
+// void PushStack(Variant val) { stack_.push_back(val); } // std::vector like stack
+// Variant PopStack() { Variant val = stack_.back(); stack_.pop_back(); return val; }
+// Variant& PeekStack(size_t offset_from_top) { return stack_[stack_.size() - 1 - offset_from_top]; }
+// ScriptContext& ctx_; // Member reference to the current script context
+// size_t pc_; // Program counter
+// std::vector<size_t> call_stack_return_pcs_; // For return addresses
+// std::vector<size_t> call_stack_frame_pointers_; // For base of arguments on stack
+
+// Conceptual VM call setup:
+// void SetupNewFrameAndCall(size_t targetPC, Variant instance_or_this, const std::vector<Variant>& explicitArgs) {
+//    call_stack_return_pcs_.push_back(pc_); // Save current PC as return PC
+//    call_stack_frame_pointers_.push_back(GetCurrentArgBaseOnStack() - 1); // Save old frame pointer (points to instance)
+//
+//    // Arguments are already on stack: instance, arg1, ..., argN
+//    // New frame pointer will point to 'instance_or_this' on stack.
+//    // The number of arguments for the new frame is 1 (for this) + explicitArgs.size().
+//    // The local variable initialization (OP_PushN in FunctionExpression::Emit) will use this.
+//    pc_ = targetPC;
+// }
+
+switch (opcode) { // existing_opcode_dispatch_loop
+*/
+
+    // ... other opcodes ...
+
+    case ir::Opcode::OP_CALL_METHOD: {
+        int methodNameIdx = ReadIntPC(); // Placeholder for actual bytecode reading
+        unsigned char numExplicitArgs = ReadBytePC(); // Placeholder
+
+        std::string methodName = ctx_.GetStringFromPool(methodNameIdx); // Assumes ctx_ has string pool access or Emitter's strings
+
+        // Instance is on the stack, numExplicitArgs below the top elements that are the arguments.
+        // Stack: ..., instance, arg1, ..., argN (top)
+        // instance_stack_idx is the index from the bottom of the stack.
+        // Assumes StackSize() returns the number of elements on the VM's runtime stack.
+        // Assumes PeekStack(offset_from_top) peeks from stack top (0 is top, 1 is one below, etc.)
+        size_t current_stack_size = StackSize(); // Placeholder for actual stack size getter
+        if (current_stack_size < (1 + numExplicitArgs)) { // Must have instance + args
+             throw std::runtime_error("Stack underflow for OP_CALL_METHOD: not enough items for instance and arguments.");
+        }
+        Variant instance_v = PeekStack(numExplicitArgs); // Peek at instance; it's numExplicitArgs items below the top argument.
+
+        if (instance_v.Type != Variant::DataType::Object || instance_v.Object == nullptr) {
+            throw std::runtime_error("Cannot call method on non-object or null.");
+        }
+        StructInstance* structInst = dynamic_cast<StructInstance*>(instance_v.Object);
+        if (structInst == nullptr) {
+            throw std::runtime_error("Object is not a StructInstance, method call failed for '" + methodName + "'.");
+        }
+
+        auto it_struct_def = ctx_.structDefinitions.find(structInst->typeName);
+        if (it_struct_def == ctx_.structDefinitions.end()) {
+            throw std::runtime_error("Struct definition not found for instance type: " + structInst->typeName);
+        }
+        AST::StructDefinitionStatement* structDef = it_struct_def->second;
+
+        AST::FunctionExpression* methodAST = nullptr;
+        for (const auto& method_pair : structDef->methods) {
+            if (method_pair.first == methodName) {
+                methodAST = method_pair.second;
+                break;
+            }
+        }
+        if (methodAST == nullptr) {
+            throw std::runtime_error("Method '" + methodName + "' not found in struct '" + structInst->typeName + "'.");
+        }
+
+        // Ensure methodAST->is_method_ is true (sanity check, should be set by parser)
+        if (!methodAST->is_method_) {
+             throw std::runtime_error("Internal error: Function AST node called via OP_CALL_METHOD is not marked as a method.");
+        }
+
+        auto it_pc = ctx_.functionStartPCs.find(methodAST);
+        if (it_pc == ctx_.functionStartPCs.end()) {
+            throw std::runtime_error("Bytecode PC not found for method '" + methodName + "'. Was it compiled and registered?");
+        }
+        size_t methodPC = it_pc->second;
+
+        // VM-specific call setup:
+        // The stack currently has: ... [bottom_of_current_frame_args] ... instance, arg1, ..., argN (top)
+        // For the new frame, 'instance' becomes '$this' (arg0).
+        // The arguments for the new function call are: $this, arg1, ..., argN.
+        // Total args for the method = 1 (for $this) + numExplicitArgs.
+        // The OP_PushN in the method's bytecode (emitted by FunctionExpression::Emit)
+        // needs to know this total number of arguments for the function it's part of.
+        // The FunctionExpression::Emit already correctly sets up em2.Arguments with "$this"
+        // so the OP_PushN emitted for the method body will account for $this + explicit args.
+
+        // Placeholder for actual VM call frame setup and PC change:
+        // VmSetupFrameForMethodCall(methodPC, numExplicitArgs);
+        // This would typically involve:
+        // 1. Pushing current PC (return address) to a call stack.
+        // 2. Pushing current frame pointer (base of args for current function) to call stack.
+        // 3. Setting the new frame pointer. For methods, the 'instance' is already on the value stack
+        //    and will serve as the 0-th argument ('$this'). The new frame pointer should point to it.
+        //    So, fp_ = current_stack_size - 1 - numExplicitArgs; (index of instance_v)
+        // 4. Setting pc_ = methodPC;
+
+        // This part is highly dependent on the existing VM's call stack architecture.
+        // The user must adapt this to their VM.
+        break;
+    }
+
+/*
+} // end of switch
+*/
