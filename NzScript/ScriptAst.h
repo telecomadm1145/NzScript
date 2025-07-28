@@ -1416,7 +1416,7 @@ private:
 				return exp;
 			}
 		}
-		throw std::exception("Unexpected EOF.");
+		return exp;
 	}
 	int getOperatorPrecedence(AST::BinOp op) {
 		switch (op) {
