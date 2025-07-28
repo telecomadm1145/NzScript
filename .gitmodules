@@ -1,0 +1,3 @@
+[submodule "NzScript/asmjit"]
+	path = NzScript/asmjit
+	url = https://github.com/asmjit/asmjit
