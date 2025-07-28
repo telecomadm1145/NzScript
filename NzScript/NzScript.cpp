@@ -1,19 +1,19 @@
 ﻿// NzScript.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
-#include "ScriptVariant.h"
-#include "ScriptContext.h"
-#include "ScriptLexer.h"
 #include "ScriptAst.h"
 #include "ScriptBulitins.h"
+#include "ScriptContext.h"
+#include "ScriptLexer.h"
+#include "ScriptVariant.h"
 
 #include "ScriptOptimizer.h"
 
 #include "GameBuffer.h"
 
+#include "ScriptJit.h"
 #include <thread>
 #include <windows.h>
-#include "ScriptJit.h"
 
 
 void startup() {
@@ -344,6 +344,10 @@ int main() {
 				undobuf = inputbuf;
 				if ((ir.Event.KeyEvent.dwControlKeyState & 0x4) || (ir.Event.KeyEvent.dwControlKeyState & 0x8)) {
 					{
+						LARGE_INTEGER l{};
+						QueryPerformanceFrequency(&l);
+						LARGE_INTEGER li{};
+						QueryPerformanceCounter(&li);
 						std::cout << "\u001b[38;2;255;255;255m\u001b[" << linenum + 2 << ";" << 1 << "H";
 						std::cout << "Output:\n";
 						Lexer lex2{ inputbuf };
@@ -356,8 +360,6 @@ int main() {
 							std::cout << "\u001b[38;2;255;40;40m" << ex.what() << "\u001b[38;2;255;255;255m\n";
 							errorToken = static_cast<int>(p.GetPos());
 						}
-						LARGE_INTEGER l{};
-						QueryPerformanceFrequency(&l);
 						if (exp != 0) {
 							AST::ConstReduce(ctx, exp);
 							ir::Emitter em;
@@ -374,8 +376,6 @@ int main() {
 								try {
 									ip.Disasm();
 									std::cout << "-------------------\n";
-									LARGE_INTEGER li{};
-									QueryPerformanceCounter(&li);
 									ip.Run(ctx);
 									LARGE_INTEGER li2{};
 									QueryPerformanceCounter(&li2);
@@ -457,7 +457,11 @@ int main() {
 			}
 			case VK_INSERT: {
 				auto glo = GlobalAlloc(0, inputbuf.size() + 1);
+				if (glo == 0)
+					continue;
 				auto p = GlobalLock(glo);
+				if (p == 0)
+					continue;
 				memcpy(p, inputbuf.data(), inputbuf.size() + 1);
 				GlobalUnlock(p);
 				OpenClipboard(GetConsoleWindow());

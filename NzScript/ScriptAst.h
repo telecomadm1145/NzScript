@@ -1,9 +1,9 @@
 ﻿#pragma once
-#include "ScriptLexer.h"
-#include "ScriptVariant.h"
+#include <vector>
 #include "ScriptContext.h"
 #include "ScriptIr.h"
-#include <functional>
+#include "ScriptLexer.h"
+#include "ScriptVariant.h"
 
 namespace AST {
 	class Statement {
@@ -1129,7 +1129,7 @@ namespace AST {
 		enum Scope {
 			Global,
 			Local,
-		} scope;
+		} scope{};
 		std::vector<std::pair<std::string, Expression*>> initials;
 		void Emit(ir::Emitter& em) override {
 			for (auto& [name, init] : initials) {
@@ -1187,7 +1187,6 @@ private:
 		return stat;
 	}
 	AST::Statement* parseStatement_In() {
-		// here is a LL(1) branch
 		switch (tokens_[position_++].type) {
 		case Lexer::TokenType::ReturnKeyword:
 			return new AST::ReturnStatement(parseExpression());
@@ -1241,6 +1240,7 @@ private:
 					return new AST::IfStatement(condition, thenStatement, elseStatement);
 				}
 			}
+			break;
 		}
 		case Lexer::TokenType::WhileKeyword: {
 			auto openb = match("(");
@@ -1271,6 +1271,7 @@ private:
 			return new AST::RangeForStatement((std::string)var, c, parseStatement());
 		}
 		default:
+			position_--; // 撤销解析
 			if (match("{")) {
 				std::vector<AST::Statement*> statements;
 				while (!match("}")) {
@@ -1283,7 +1284,6 @@ private:
 				}
 				return new AST::StatementBlock(statements);
 			}
-			position_--; // 撤销解析
 			break;
 		}
 		auto expr = parseExpression();
@@ -1344,7 +1344,7 @@ private:
 			position_++;
 			return new AST::UnaryExpression(parsePrimaryExpression(), op);
 		}
-		if (match("function")) {
+		if (match(Lexer::TokenType::FunctionKeyword)) {
 			expect("(");
 			std::vector<std::string> parameters;
 			std::vector<AST::Statement*> statements;

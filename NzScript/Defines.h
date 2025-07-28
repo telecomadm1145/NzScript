@@ -1,21 +1,9 @@
 ﻿#pragma once
 #include <cmath>
-#include <vector>
+#include <concepts>
 #include <filesystem>
 #include <string>
-#include <set>
-#include <map>
-#include <unordered_map>
-#include <unordered_set>
-#include <optional>
-#include <tuple>
-#include <concepts>
-#include <thread>
-#include <filesystem>
-#include <iosfwd>
-#include <fstream>
-#include <iostream>
-#include <mutex>
+#include <vector>
 
 template <class T>
 struct Vector {

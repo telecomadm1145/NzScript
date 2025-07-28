@@ -114,21 +114,6 @@ void GameBuffer::Output() {
 				WriteBufferChar('m');
 				LastFg = dat.Foreground;
 			}
-			/* if (LastBg != dat.Background) {
-				WriteBufferString("\u001b[48;2;");
-				itoa_2(dat.Background.Red, commonbuf);
-				WriteBufferString(commonbuf);
-				WriteBufferChar(';');
-				std::memset(commonbuf, 0, 4);
-				itoa_2(dat.Background.Green, commonbuf);
-				WriteBufferString(commonbuf);
-				WriteBufferChar(';');
-				std::memset(commonbuf, 0, 4);
-				itoa_2(dat.Background.Blue, commonbuf);
-				WriteBufferString(commonbuf);
-				WriteBufferChar('m');
-				LastBg = dat.Background;
-			}*/
 			char buf[4]{ 0 };
 			int written = 0;
 			Ucs4Char2Utf8(dat.UcsChar, buf, written);
@@ -427,7 +412,7 @@ Color Color::Blend(Color a, Color b) {
 		return b;
 	if (b == Color{})
 		return a;
-	Color result;
+	Color result{};
 	float alpha = static_cast<float>(b.Alpha) / 255.0f;
 	float invAlpha = 1.0f - alpha;
 

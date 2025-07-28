@@ -1,12 +1,10 @@
 ﻿#pragma once
-#include "Unicode.h"
 #include "ConsoleText.h"
 #include "Defines.h"
-#include <vector>
-#include <string>
-#include <algorithm>
+#include "Unicode.h"
 #include <functional>
-#include <utility>
+#include <string>
+#include <vector>
 struct Color {
 	unsigned char Alpha;
 	unsigned char Red;

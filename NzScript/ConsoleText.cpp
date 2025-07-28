@@ -1,5 +1,5 @@
-﻿#include <array>
-#include "ConsoleText.h"
+﻿#include "ConsoleText.h"
+#include <array>
 
 constexpr std::pair<int, int> comb[] = {
 	{ 768u, 879u },

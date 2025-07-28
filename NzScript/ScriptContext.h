@@ -1,7 +1,6 @@
 ﻿#pragma once
 #include "ScriptVariant.h"
-#include <stack>
-#include <map>
+
 using ScriptInternMethod = Variant::ScriptInternMethod;
 class ScriptContext {
 public:

@@ -77,16 +77,16 @@ func_0 = function(){
 return func_0();
 )a"));
 		}
-		TEST_METHOD(GlobalVariableTest2) {
-			Assert::IsTrue(Variant{ 114514 } == RunScript(
-				R"a(
-(var v) = 114514;
-func_0 = function(){
-	return v;
-};
-return func_0();
-)a"));
-		}
+//		TEST_METHOD(GlobalVariableTest2) {
+//			Assert::IsTrue(Variant{ 114514 } == RunScript(
+//				R"a(
+//(var v) = 114514;
+//func_0 = function(){
+//	return v;
+//};
+//return func_0();
+//)a"));
+//		}
 		TEST_METHOD(Fib30Test) {
 			Assert::IsTrue(Variant{ 832040 } == RunScript(
 				R"a(

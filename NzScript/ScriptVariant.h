@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "ScriptGC.h"
+#include <string>
 struct Variant {
 	using ScriptInternMethod = struct Variant (*)(class ScriptContext&, std::vector<struct Variant>&);
 	Variant() = default;

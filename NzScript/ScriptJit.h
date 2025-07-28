@@ -8,6 +8,11 @@
 #include "ScriptVariant.h"
 #include "ScriptContext.h"
 #include "ScriptIr.h"
+
+#include "asmjit/src/asmjit/asmjit.h"
+
+using namespace asmjit;
+
 // This impls a simple stack.
 class SimpStack {
 	Variant blank_val{};
@@ -131,6 +136,14 @@ namespace ir {
 	public:
 		Interpreter(const std::vector<char>& bytes, const std::vector<std::string>& strings)
 			: Bytes(bytes), Strings(strings) {}
+
+		auto OpOr(const auto& a, const auto& b) {
+			return a || b;
+		}
+		auto OpAnd(const auto& a, const auto& b) {
+			return a && b;
+		}
+
 		Variant Run(ScriptContext& ctx) {
 			PC = 0;
 			while (PC < Bytes.size()) {
@@ -151,10 +164,10 @@ namespace ir {
 					Stack.push(Stack.top() * Stack.top());
 					break;
 				case OP_Or:
-					Stack.push(Stack.top() || Stack.top());
+					Stack.push(OpOr(Stack.top(), Stack.top()));
 					break;
 				case OP_And:
-					Stack.push(Stack.top() && Stack.top());
+					Stack.push(OpAnd(Stack.top(), Stack.top()));
 					break;
 				case OP_Band:
 					Stack.push(Stack.top() & Stack.top());
@@ -170,7 +183,7 @@ namespace ir {
 					break;
 				case OP_GetProp: {
 					Variant obj = Stack.top();
-					auto str = Strings[Read<UImm4>(Bytes, PC)];
+					auto& str = Strings[Read<UImm4>(Bytes, PC)];
 					if (obj.Type == Variant::DataType::Object) {
 						auto obj2 = obj.Object;
 						if (obj2->GetType() == typeid(ScriptObject)) {
@@ -186,7 +199,7 @@ namespace ir {
 				case OP_SetProp: {
 					Variant right = Stack.top();
 					Variant obj = Stack.top();
-					auto str = Strings[Read<UImm4>(Bytes, PC)];
+					auto& str = Strings[Read<UImm4>(Bytes, PC)];
 					if (obj.Type == Variant::DataType::Object) {
 						auto obj2 = obj.Object;
 						if (obj2->GetType() == typeid(ScriptObject)) {
@@ -491,4 +504,6 @@ namespace ir {
 		SimpStack Stack;
 		size_t PC = 0;
 	};
+
+
 }
