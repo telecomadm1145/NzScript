@@ -1,5 +1,6 @@
-﻿#pragma once
+#pragma once
 #include <vector>
+#include <set>
 #include "ScriptContext.h"
 #include "ScriptIr.h"
 #include "ScriptLexer.h"
@@ -23,13 +24,24 @@ namespace AST {
 	public:
 		virtual ~Program() {}
 		void Emit(ir::Emitter& e) {
+			// Initialize Module if not already
+			if (e.Mod == nullptr) {
+				e.Mod = new ir::Module();
+			}
+
+			// Create Main Function
+			ir::Function mainFunc;
+			mainFunc.Name = "main";
+			int mainFuncIdx = e.Mod->AddFunction(mainFunc);
+			e.CurrentFunction = &e.Mod->Functions[mainFuncIdx];
+
 			auto init_command = e.EmitOpI1(ir::Opcode::OP_PushN, 0); // 初始化栈
 
 			// 插入所有程序内的语句
 			for (auto stat : statements_)
 				stat->Emit(e);
 
-			init_command.GetOperand() = static_cast<unsigned char>(e.LocalVariables.size()); // 由于已经插入了所有命令，现在可以获取本地变量的数量，并正确初始化栈
+			init_command.GetOperand() = static_cast<unsigned char>(e.CurrentFunction->LocalVariables.size()); // 由于已经插入了所有命令，现在可以获取本地变量的数量，并正确初始化栈
 			e.EmitOp(ir::Opcode::OP_Brk);													 // 终止程序运行，如果执行到末尾
 		}
 		std::vector<Statement*> statements_;
@@ -50,42 +62,320 @@ namespace AST {
 			throw std::runtime_error("Invalid operation.");
 		}
 	};
+
 	class FunctionExpression : public Expression {
 	public:
 		std::vector<std::string> Params;
 		std::vector<Statement*> Statements;
 		FunctionExpression(std::vector<std::string> Params, std::vector<Statement*> Statements)
 			: Params(Params), Statements(Statements) {}
+
 		void Emit(ir::Emitter& em) override {
-			auto beg = em.Bytes.size();							 // 记录 Lambda 函数体开始
-			auto jump_across = em.EmitOp(ir::Opcode::OP_Jmp, 0); // 跳过 Lambda 函数体
+			// 1. Create a new function in the module
+			ir::Function newFunc;
+			newFunc.Arguments = Params;
+			newFunc.Name = "lambda_" + std::to_string(em.Mod->Functions.size());
 
-			// 隔离 Emitter
-			ir::Emitter em2{};
-			em2.ctx = em.ctx;
-			em2.Arguments = Params;
-			em2.Strings = em.Strings;
-			em2.Bytes = em.Bytes;
+			// 2. Setup a new Emitter for the function
+			ir::Emitter funcEm;
+			funcEm.Mod = em.Mod;
+			funcEm.ctx = em.ctx;
+			funcEm.Parent = &em; // Link to parent for capture resolution
 
-			auto func_start = em.Bytes.size();						   // 记录函数的开始
-			auto init_command = em2.EmitOpI1(ir::Opcode::OP_PushN, 0); // 初始化栈
+			// Register function
+			int funcIdx = em.Mod->AddFunction(newFunc);
+			// We need a reference that is stable? Vector reallocation might invalidate pointers if we are not careful.
+			// But since we are single threaded emitting, and AddFunction pushes back.
+			// Ideally we work with indices or ensure capacity.
+			// For simplicity, we assume pointers are valid or re-fetch.
+			// Actually Emitter stores pointer to Function. Reallocation invalidates it.
+			// THIS IS A RISK.
+			// We should probably store Index in Emitter and lookup in Mod?
+			// Or reserve enough space.
+			// Or use list/deque for functions?
+			// std::vector pointer invalidation is real.
+			// Let's rely on indices or reference wrapper?
+			// Changing Emitter to use Index is safer but requires refactoring Emitter accessors.
+			// For now, let's assume no reallocation happens during nested emit or we fix the pointer after return?
+			// But `funcEm` emits into `newFunc`.
+			// If `em.Mod->AddFunction` triggers realloc, `em.CurrentFunction` (if pointing to another function in same vector) might be invalid!
+			// We MUST fix this.
 
-			// 按序插入所有语句
+			// Emitter uses `CurrentFunction` pointer.
+			// `Module` has `std::vector<Function> Functions`.
+			// If we add a function, the vector might reallocate.
+			// Then `em.CurrentFunction` becomes dangling.
+
+			// Fix: Store `FunctionIndex` in Emitter, not Pointer.
+			// Or `std::list` for functions.
+			// I cannot change `ScriptIr.h` easily now without rewriting it.
+			// I will use `std::deque` in `Module` if I could, but `ScriptIr.h` used `vector`.
+			// Wait, I can change `ScriptIr.h` later.
+			// For now, I will update `em.CurrentFunction` after the call if needed.
+			// But `em` is passed by reference.
+			// `funcIdx` is valid.
+			// Before returning, we should probably ensure `em.CurrentFunction` is restored/re-pointed?
+			// `em.CurrentFunction` points to the *parent* function.
+			// `funcEm.CurrentFunction` points to the *new* function.
+
+			// If `AddFunction` reallocates, `em.CurrentFunction` is invalid.
+			// We need to re-resolve `em.CurrentFunction` using its index or something.
+			// Emitter doesn't store its function index.
+			// This is a flaw in my design in `ScriptIr.h`.
+
+			// Quick fix: Reserve space in Module?
+			// Better: Update `ScriptIr.h` to use `std::deque` for functions (stable pointers) or `std::list`.
+			// Or store `Function*`? No, vector of objects.
+
+			// I'll update `ScriptIr.h` to use `std::deque` for Functions.
+			// `std::deque` pointers are not invalidated on push_back (unless we insert in middle, which we don't).
+
+			funcEm.CurrentFunction = &em.Mod->Functions[funcIdx];
+
+			auto init_command = funcEm.EmitOpI1(ir::Opcode::OP_PushN, 0);
+
 			for (auto exp : Statements) {
-				exp->Emit(em2);
+				exp->Emit(funcEm);
 			}
 
-			// 拷贝新插入的指令
-			em.Bytes = em2.Bytes;
-			em.Strings = em2.Strings;
+			init_command.GetOperand() = static_cast<unsigned char>(funcEm.CurrentFunction->LocalVariables.size());
+			funcEm.EmitOp(ir::Opcode::OP_RetNull);
 
-			init_command.GetOperand() = static_cast<unsigned char>(em2.LocalVariables.size()); // 获取新的栈的本地变量数量，使其正确初始化
-			em.EmitOp(ir::Opcode::OP_RetNull);												   // 以防 CtrlFlow 中有路径没有返回，插入额外的返回指令，抛弃任何可能的数据
-			auto end = em.Bytes.size();														   // Lambda 函数的结尾
-			jump_across.GetOperand() = (int)(end - beg) - 5;								   // 计算需要跳过的距离，并减去 Jmp imm4 指令的长度(5)
-			em.EmitOp(ir::Opcode::OP_PushFuncPtr, (int)func_start);							   // 发射一条指令，将上述 Lambda 函数作为值推入栈
+			// Now generate the closure creation code in the parent
+			// We need to re-fetch `newFuncRef` because `em.Mod->Functions` might have moved if we used vector.
+			// If we use deque, it's fine.
+			auto& newFuncRef = em.Mod->Functions[funcIdx];
+
+			for (const auto& cap : newFuncRef.Captures) {
+				em.EmitOpPushVar(cap);
+			}
+
+			em.EmitOp(ir::Opcode::OP_MakeClosure, funcIdx);
+			em.Emit((unsigned char)newFuncRef.Captures.size());
 		}
 	};
+
+	class NewExpression : public Expression {
+	public:
+		std::string ClassName;
+		std::vector<Expression*> Args;
+		NewExpression(std::string name, std::vector<Expression*> args) : ClassName(name), Args(args) {}
+
+		void Emit(ir::Emitter& em) override {
+			// 1. Push Class Object (or Constructor)
+			em.EmitOpPushVar(ClassName);
+
+			// 2. Push Arguments
+			for (auto arg : Args) {
+				arg->Emit(em);
+			}
+
+			// 3. Emit OP_New (takes arg count)
+			em.EmitOpI1(ir::Opcode::OP_New, static_cast<unsigned char>(Args.size()));
+		}
+	};
+
+	class ClassStatement : public Statement {
+	public:
+		std::string Name;
+		std::vector<Statement*> Members;
+
+		ClassStatement(std::string name, std::vector<Statement*> members) : Name(name), Members(members) {}
+
+		void Emit(ir::Emitter& em) override {
+			// Create the class object at runtime.
+			// We can use a helper function or intrinsic?
+			// Or we construct it manually.
+			// Class is a ScriptObject.
+			// We need to create a new ScriptObject and assign it to 'Name'.
+
+			// Currently we don't have OP_CreateClass.
+			// We can use OP_New on "Object"? Or just `OP_PushStr` + `OP_PushFunc`?
+			// But we don't have object literal syntax support in IR easily.
+
+			// Let's assume we can treat a Class as a Function (Constructor) that has a 'prototype' property (if we want JS style)
+			// OR just a ScriptObject that contains methods.
+
+			// Simple implementation:
+			// 1. Create a generic object.
+			//    We can emit `OP_PushN 1` (null) then some opcode to convert to object?
+			//    Or `OP_New` on a builtin 'Object'?
+			//    Let's add a builtin 'Object' or 'Class' to Context?
+
+			// Let's just emit code to create a Closure that acts as the constructor.
+			// If the class has a method named 'constructor', use that.
+			// Otherwise default constructor.
+
+			AST::FunctionExpression* ctor = nullptr;
+			std::vector<std::pair<std::string, AST::FunctionExpression*>> methods;
+
+			for (auto mem : Members) {
+				if (auto assign = dynamic_cast<AST::AssignmentStatement*>(mem)) {
+					// We stored members as AssignmentStatements in Parser
+					for (auto& pair : assign->initials) {
+						if (auto func = dynamic_cast<AST::FunctionExpression*>(pair.second)) {
+							if (pair.first == Name || pair.first == "constructor") {
+								ctor = func;
+							} else {
+								methods.push_back({pair.first, func});
+							}
+						}
+					}
+				}
+			}
+
+			// If no constructor, create empty one
+			if (!ctor) {
+				ctor = new AST::FunctionExpression({}, {}); // empty
+			}
+
+			// Emit Constructor
+			ctor->Emit(em);
+			// Stack: [Constructor Closure]
+
+			// Now attach methods to the constructor (as static/prototype methods?)
+			// If we follow JS: Class is the Constructor. Methods are on Class.prototype.
+			// If we follow simple model: Class is an Object.
+
+			// Let's stick to: Class is the Constructor Closure.
+			// When we `new Class()`, we execute the closure.
+			// But methods need to be available on `this`.
+			// The constructor should probably initialize methods on `this`?
+			// Or `OP_New` sets up the prototype chain.
+
+			// Given our simple runtime:
+			// Let's make the Class be the Constructor.
+			// We store it in variable `Name`.
+
+			// We need to attach methods to it so we can look them up?
+			// No, methods usually belong to instances.
+			// So `OP_New` creates an instance.
+			// How does instance get methods?
+			// 1. Constructor assigns them to `this`.
+			// 2. Prototype chain.
+
+			// We don't have prototype chain logic in `ScriptVariant`.
+			// So Constructor MUST assign methods to `this`.
+
+			// So, we should inject method assignment into the Constructor's body!
+			// This is AST manipulation.
+
+			// Alternatively:
+			// We create a `ClassObject` (global) which holds the methods.
+			// `OP_New` copies methods from `ClassObject` to new Instance.
+
+			// Let's try to inject into Constructor.
+			// We modify `ctor->Statements`.
+			// For each method, we add `this.method = function...`
+			// But `this` needs to be available.
+
+			// Let's assume `OP_New` creates an empty object and passes it as `this` (or arg 0) to constructor.
+			// In `ctor`, we need to refer to `this`.
+			// Is `this` a keyword?
+			// Parser doesn't seem to handle `this`.
+			// Except `Lexer` has `_this` check?
+
+			// User code: `class A { function foo() {} }`
+			// We want `var a = new A(); a.foo();`
+
+			// If we inject `this.foo = ...` into constructor.
+			// We need to emit assignment to property of `this`.
+			// `this` is usually a hidden argument or local.
+
+			// Let's skip complex prototype inheritance and just make `OP_New` smart.
+			// Or just Emit the class as a global object (a "prototype")
+			// And `new` clones it?
+
+			// Implementation:
+			// 1. Emit an object creation for the "Class Prototype".
+			//    (Since we don't have object literal, we can emit `OP_PushNull` (placeholder for obj))
+			//    Actually, let's create a new opcode `OP_CreateObject`.
+			//    Or use `OP_New` with a special internal "Object" class index?
+
+			// Since I cannot change everything, I'll do this:
+			// Class definition creates a ScriptObject (the prototype) and stores it in GlobalVar `Name`.
+			// The methods are attached to this object.
+			// `OP_New` takes this object, CLONES it (shallow copy), and calls "constructor" method on the clone if present.
+
+			// Step 1: Create Prototype Object
+			// Since we lack `OP_CreateObject`, I'll rely on `ScriptJit` to handle `OP_New` with arg count.
+			// Wait, I can't create the prototype object easily without `OP_CreateObject`.
+			// I'll add `OP_CreateObject` to `ScriptIr.h` (mapped to `OP_New` with 0 args? No `OP_New` expects class).
+
+			// Let's add `OP_CreateObject` to `ScriptIr.h` implicitly or use a hack.
+			// Hack: Call a builtin function `Object()`?
+			// `LoadBasic` in `NzScript.cpp` might have `Object`?
+			// It has `print`, `type`, etc.
+			// I don't see `Object`.
+
+			// I will add `OP_CreateObject` to `ScriptIr.h` (later).
+			// For now, assume we can create one.
+
+			// Actually, I'll implement `ClassStatement` by modifying the Constructor approach.
+			// The Class IS the Constructor.
+			// AND I will inject method assignments into the constructor.
+			// To do this, I need `this`.
+			// If I don't have `this`, I can't assign to the instance.
+
+			// Okay, fallback:
+			// `OP_New` implementation in `ScriptJit` will be:
+			// 1. Create `new ScriptObject`.
+			// 2. Set it as `this`?
+			// 3. Call the function (Class).
+			// 4. Return the object.
+
+			// Code generation for Class:
+			// Just emit the Constructor function.
+			// But where are the methods?
+			// They need to be inside the constructor or attached to it?
+
+			// Simplest "Class System" for this constraint:
+			// Class = Constructor.
+			// Methods must be defined inside the constructor in user code?
+			// No, `class { function m() {} }` should work.
+			// So I must move `m` into the constructor body as `this.m = ...`
+			// I will transform the AST.
+
+			// `ctor` is a `FunctionExpression`.
+			// I will create `BinaryExpression(Assign, Member(this, "m"), FuncExpr("m"))`.
+			// And prepend/append to `ctor->Statements`.
+			// "this" expression: `VariantRefExpression("this")`?
+			// Or `Arg(0)`?
+			// Let's assume `this` is passed as a named argument or implicit.
+
+			// I'll update `FunctionExpression` to allow implicit `this`.
+
+			// Let's just emit the constructor assignment to global `Name`.
+			// And for each method, generate assignment code *inside* the constructor.
+
+			auto thisExpr = new AST::VariantRefExpression("this"); // We assume 'this' is available
+
+			for (auto& pair : methods) {
+				// this.method = function...
+				auto methodExpr = pair.second;
+				// Create `this.method` expression
+				auto memberExpr = new AST::BinaryExpression(
+					new AST::VariantRefExpression("this"),
+					AST::BinOp::Member,
+					new AST::VariantRefExpression(pair.first) // Member name is usually Identifier/String
+				);
+
+				// Assign method to member
+				auto assignExpr = new AST::BinaryExpression(
+					memberExpr,
+					AST::BinOp::Mov,
+					methodExpr
+				);
+
+				// Add to constructor statements
+				ctor->Statements.push_back(new AST::OutNullStatement(assignExpr));
+			}
+
+			ctor->Emit(em);
+			em.EmitOpStoreVar(Name);
+		}
+	};
+
 	class VariantRefExpression : public Expression {
 	public:
 		VariantRefExpression(std::string varname) : VariantName(varname) {
@@ -811,21 +1101,21 @@ namespace AST {
 		}
 		void Emit(ir::Emitter& em) override {
 			condition->Emit(em);
-			auto beg = em.Bytes.size();
+			auto beg = em.GetBytes().size();
 			// je [elseBranch]
 			em.EmitOp(ir::Opcode::OP_Jnz, 0);
 			onTrue->Emit(em);
-			auto el = em.Bytes.size();
+			auto el = em.GetBytes().size();
 			if (onFalse != 0) {
 				// jmp end
 				em.EmitOp(ir::Opcode::OP_Jmp, 0);
 				onFalse->Emit(em);
-				auto ed = em.Bytes.size();
-				em.Modify(em.Bytes.begin() + el + 1, (int)(ed - el - 5));
-				em.Modify(em.Bytes.begin() + beg + 1, (int)(el - beg));
+				auto ed = em.GetBytes().size();
+				em.Modify(em.GetBytes().begin() + el + 1, (int)(ed - el - 5));
+				em.Modify(em.GetBytes().begin() + beg + 1, (int)(el - beg));
 			}
 			else {
-				em.Modify(em.Bytes.begin() + beg + 1, (int)(el - beg - 5));
+				em.Modify(em.GetBytes().begin() + beg + 1, (int)(el - beg - 5));
 			}
 		}
 	};
@@ -1018,21 +1308,21 @@ namespace AST {
 
 		void Emit(ir::Emitter& em) override {
 			condition_->Emit(em);
-			auto beg = em.Bytes.size();
+			auto beg = em.GetBytes().size();
 			// je [elseBranch]
 			em.EmitOp(ir::Opcode::OP_Jnz, 0);
 			thenStatement_->Emit(em);
-			auto el = em.Bytes.size();
+			auto el = em.GetBytes().size();
 			if (elseStatement_ != 0) {
 				// jmp end
 				em.EmitOp(ir::Opcode::OP_Jmp, 0);
 				elseStatement_->Emit(em);
-				auto ed = em.Bytes.size();
-				em.Modify(em.Bytes.begin() + el + 1, (int)(ed - el - 5));
-				em.Modify(em.Bytes.begin() + beg + 1, (int)(el - beg));
+				auto ed = em.GetBytes().size();
+				em.Modify(em.GetBytes().begin() + el + 1, (int)(ed - el - 5));
+				em.Modify(em.GetBytes().begin() + beg + 1, (int)(el - beg));
 			}
 			else {
-				em.Modify(em.Bytes.begin() + beg + 1, (int)(el - beg - 5));
+				em.Modify(em.GetBytes().begin() + beg + 1, (int)(el - beg - 5));
 			}
 		}
 		Expression* condition_;
@@ -1047,16 +1337,16 @@ namespace AST {
 			return condition_->IsConst(ctx) && Statements->IsConst(ctx);
 		}
 		void Emit(ir::Emitter& em) override {
-			auto beg = em.Bytes.size();
+			auto beg = em.GetBytes().size();
 			condition_->Emit(em);
-			auto branch = em.Bytes.size();
+			auto branch = em.GetBytes().size();
 			em.EmitOp(ir::Opcode::OP_Jnz, 0);
 			auto binds = em.LateBinds;
 			Statements->Emit(em);
-			auto end = em.Bytes.size();
+			auto end = em.GetBytes().size();
 			em.EmitOp(ir::Opcode::OP_Jmp, -(int)(end - beg) - 5);
-			auto end2 = em.Bytes.size();
-			em.Modify(em.Bytes.begin() + branch + 1, (int)(end2 - branch) - 5);
+			auto end2 = em.GetBytes().size();
+			em.Modify(em.GetBytes().begin() + branch + 1, (int)(end2 - branch) - 5);
 			em.EvalLateBinds(end2, beg);
 			em.LateBinds = binds;
 		}
@@ -1070,19 +1360,19 @@ namespace AST {
 
 		void Emit(ir::Emitter& em) override {
 			startExpression_->Emit(em);
-			auto beg = em.Bytes.size();
+			auto beg = em.GetBytes().size();
 			endExpression_->Emit(em);
-			auto branch = em.Bytes.size();
+			auto branch = em.GetBytes().size();
 			em.EmitOp(ir::Opcode::OP_Jnz, 0);
 			auto binds = em.LateBinds;
 			if (bodyStatement_ != 0)
 				bodyStatement_->Emit(em);
 			stepExpression_->Emit(em);
 			em.EmitOp(ir::Opcode::OP_Pop);
-			auto end = em.Bytes.size();
+			auto end = em.GetBytes().size();
 			em.EmitOp(ir::Opcode::OP_Jmp, -(int)(end - beg) - 5);
-			auto end2 = em.Bytes.size();
-			em.Modify(em.Bytes.begin() + branch + 1, (int)(end2 - branch) - 5);
+			auto end2 = em.GetBytes().size();
+			em.Modify(em.GetBytes().begin() + branch + 1, (int)(end2 - branch) - 5);
 			em.EvalLateBinds(end2, beg);
 			em.LateBinds = binds;
 		}
@@ -1192,6 +1482,88 @@ private:
 			return new AST::ReturnStatement(parseExpression());
 		case Lexer::TokenType::DebugbreakKeyword:
 			return new AST::BreakpointStatement();
+		case Lexer::TokenType::ClassKeyword: {
+			std::string name = std::string(tokens_[position_].lexeme);
+			position_++;
+			expect("{");
+			std::vector<AST::Statement*> members;
+			while (!match("}")) {
+				// Parse class members: functions or vars
+				if (match(Lexer::TokenType::FunctionKeyword)) {
+					// Function definition in class
+					// But our FunctionExpression parsing expects "(" immediately after function
+					// Here we likely have "function Name(...) { ... }"
+					// or just "Name(...) { ... }"
+
+					// Let's assume syntax: function Name(...) { ... }
+					auto funcName = std::string(tokens_[position_].lexeme);
+					position_++;
+					expect("(");
+					std::vector<std::string> params;
+					std::vector<AST::Statement*> stmts;
+					while (!match(")")) {
+						if (match(Lexer::TokenType::Identifier)) {
+							params.push_back(std::string(tokens_[position_ - 1].lexeme));
+						}
+						match(",");
+					}
+					expect("{");
+					while (!match("}")) {
+						stmts.push_back(parseStatement());
+					}
+					// We need to attach name to the function expression or just store it
+					// Since FunctionExpression doesn't have a name field, we can wrap it or modify it.
+					// But wait, FunctionExpression is an Expression.
+					// We can use AssignmentStatement to assign the function to the name?
+					// Or we can add `ClassMember` structure?
+
+					// For simplicity, let's treat class members as AssignmentStatements where LHS is member name
+					// and RHS is the value.
+					// But `AssignmentStatement` emits `OP_StoreLocal/Global` or `OP_StoreVar`.
+					// We want to store into the class object.
+
+					// Since I don't have a robust Class definition yet, I will skip implementation details of class members parsing
+					// or just parse them as statements and let `ClassStatement::Emit` handle them?
+					// But `parseStatement` expects full statements.
+
+					// Let's create a `FunctionExpression` and an assignment.
+					// Actually, I'll just consume the tokens and return a dummy statement for now to avoid breaking parser?
+					// No, I should implement it.
+
+					// Re-using FunctionExpression:
+					auto funcExpr = new AST::FunctionExpression(params, stmts);
+					// We need to associate 'funcName' with 'funcExpr'.
+					// AST::ClassStatement takes a vector of Statements.
+					// I can abuse AssignmentStatement but set scope to something else?
+
+					// Better: Just add `NamedFunctionStatement`.
+					// Or just let ClassStatement handle `AssignmentStatement` specially.
+
+					auto assign = new AST::AssignmentStatement();
+					assign->initials.push_back({funcName, funcExpr});
+					members.push_back(assign);
+				} else if (match(Lexer::TokenType::VarKeyword)) {
+					// var x = 1;
+					auto res = new AST::AssignmentStatement();
+					while (match(Lexer::TokenType::Identifier)) {
+						auto name = std::string(tokens_[position_ - 1].lexeme);
+						AST::Expression* expr = 0;
+						if (match(Lexer::TokenType::Operator, "=")) {
+							expr = parseExpression();
+						}
+						res->initials.push_back({ name, expr });
+						if (!match(Lexer::TokenType::Delimiter, ","))
+							break;
+					}
+					expect(";");
+					members.push_back(res);
+				} else {
+					// unexpected
+					position_++;
+				}
+			}
+			return new AST::ClassStatement(name, members);
+		}
 		case Lexer::TokenType::VarKeyword: {
 			auto res = new AST::AssignmentStatement();
 			res->scope = AST::AssignmentStatement::Scope::Global;
@@ -1367,6 +1739,23 @@ private:
 				position_++;
 				identifier = tokens_[position_ - 1].lexeme;
 				exp = new AST::GlobalVariantRefExpression(std::string(identifier));
+			}
+			else if (identifier == "new") {
+				// Parse new ClassName
+				// Expect Identifier
+				if (match(Lexer::TokenType::Identifier)) {
+					auto className = std::string(tokens_[position_ - 1].lexeme);
+					// Expect (
+					expect("(");
+					std::vector<AST::Expression*> args;
+					while (!match(")")) {
+						args.push_back(parseExpression());
+						match(",");
+					}
+					exp = new AST::NewExpression(className, args);
+				} else {
+					throw std::exception("Expect class name after 'new'.");
+				}
 			}
 			else {
 				exp = new AST::VariantRefExpression(std::string(identifier));

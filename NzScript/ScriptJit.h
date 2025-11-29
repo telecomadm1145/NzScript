@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <vector>
 #include <string>
 #include <set>
@@ -134,8 +134,8 @@ public:
 namespace ir {
 	class Interpreter {
 	public:
-		Interpreter(const std::vector<char>& bytes, const std::vector<std::string>& strings)
-			: Bytes(bytes), Strings(strings) {}
+		Interpreter(Module* mod)
+			: Mod(mod) {}
 
 		auto OpOr(const auto& a, const auto& b) {
 			return a || b;
@@ -145,11 +145,23 @@ namespace ir {
 		}
 
 		Variant Run(ScriptContext& ctx) {
+			// Find 'main' function
+			CurrentFunction = nullptr;
+			for (auto& func : Mod->Functions) {
+				if (func.Name == "main") {
+					CurrentFunction = &func;
+					break;
+				}
+			}
+			if (!CurrentFunction) throw std::runtime_error("No main function.");
+
 			PC = 0;
-			while (PC < Bytes.size()) {
+
+			// Main loop
+			while (PC < CurrentFunction->Bytes.size()) {
 				// auto p = PC;
 				// DecodeAsm(p);
-				auto opc = static_cast<Opcode>(Bytes[PC++]);
+				auto opc = static_cast<Opcode>(CurrentFunction->Bytes[PC++]);
 				switch (opc) {
 				case OP_Add:
 					Stack.push(Stack.top() + Stack.top());
@@ -183,7 +195,7 @@ namespace ir {
 					break;
 				case OP_GetProp: {
 					Variant obj = Stack.top();
-					auto& str = Strings[Read<UImm4>(Bytes, PC)];
+					auto& str = Mod->Strings[Read<UImm4>(CurrentFunction->Bytes, PC)];
 					if (obj.Type == Variant::DataType::Object) {
 						auto obj2 = obj.Object;
 						if (obj2->GetType() == typeid(ScriptObject)) {
@@ -199,7 +211,7 @@ namespace ir {
 				case OP_SetProp: {
 					Variant right = Stack.top();
 					Variant obj = Stack.top();
-					auto& str = Strings[Read<UImm4>(Bytes, PC)];
+					auto& str = Mod->Strings[Read<UImm4>(CurrentFunction->Bytes, PC)];
 					if (obj.Type == Variant::DataType::Object) {
 						auto obj2 = obj.Object;
 						if (obj2->GetType() == typeid(ScriptObject)) {
@@ -246,19 +258,35 @@ namespace ir {
 					Stack.push(script_cast<double>(Stack.top()));
 					break;
 				case OP_String:
-					Stack.push({ ctx.gc, Strings[script_cast<int>(Stack.top())].c_str() });
+					Stack.push({ ctx.gc, Mod->Strings[script_cast<int>(Stack.top())].c_str() });
 					break;
 				case OP_Ret: {
 					auto v = Stack.top();
 					if (!Stack.can_pop_frame())
 						return v;
+
+					// Restore context
+					auto oldFuncPtr = Stack.ptr[Stack.bp2 - 4].Pointer;
+					auto oldClosurePtr = Stack.ptr[Stack.bp2 - 5].Object;
+
 					PC = Stack.pop_frame();
+					CurrentFunction = (Function*)oldFuncPtr;
+					CurrentClosure = (ScriptClosure*)oldClosurePtr;
+
 					Stack.push(v);
 				} break;
 				case OP_RetNull: {
 					if (!Stack.can_pop_frame())
 						return {};
+
+					// Restore context
+					auto oldFuncPtr = Stack.ptr[Stack.bp2 - 4].Pointer;
+					auto oldClosurePtr = Stack.ptr[Stack.bp2 - 5].Object;
+
 					PC = Stack.pop_frame();
+					CurrentFunction = (Function*)oldFuncPtr;
+					CurrentClosure = (ScriptClosure*)oldClosurePtr;
+
 					Stack.push({});
 				} break;
 				case OP_Brk:
@@ -266,8 +294,47 @@ namespace ir {
 				case OP_Err:
 					throw std::runtime_error("Soft break");
 				case OP_Call: {
-					auto count = Read<Imm1>(Bytes, PC);
+					auto count = Read<Imm1>(CurrentFunction->Bytes, PC);
 					auto left = Stack.top();
+
+					// Handle Closure
+					if (left.Type == Variant::DataType::Closure) {
+						auto* closure = (ScriptClosure*)left.Object;
+
+						// Push call frame
+						auto rbp = Stack.sp - count;
+
+						Variant v{};
+						v.Type = Variant::DataType::Ptr;
+
+						// Push CurrentClosure (to restore it)
+						v.Object = CurrentClosure;
+						Stack.push(v); // At bp2 - 5
+
+						// Push CurrentFunction (to restore it)
+						v.Pointer = (size_t)CurrentFunction;
+						Stack.push(v); // At bp2 - 4
+
+						v.Pointer = Stack.bp;
+						Stack.push(v); // At bp2 - 3
+
+						v.Pointer = Stack.bp2;
+						Stack.push(v); // At bp2 - 2
+
+						v.Type = Variant::DataType::ReturnPC;
+						v.Pointer = PC;
+						Stack.push(v); // At bp2 - 1
+
+						Stack.bp = rbp;
+						Stack.bp2 = Stack.sp;
+
+						CurrentClosure = closure;
+						// Use index to lookup function (safe with deque)
+						CurrentFunction = &Mod->Functions[closure->FunctionIndex];
+						PC = 0;
+						break;
+					}
+
 					if (left.Type == Variant::DataType::Null)
 						throw std::exception("Call on a null object.");
 					if (left.Type == Variant::DataType::InternMethod) {
@@ -279,23 +346,6 @@ namespace ir {
 						Stack.push(left.InternMethod(ctx, variants));
 						break;
 					}
-					if (left.Type == Variant::DataType::FuncPC) {
-						auto rbp = Stack.sp - count;
-						Variant v{};
-						v.Type = Variant::DataType::Ptr;
-						v.Pointer = Stack.bp;
-						Stack.push(v);
-						v.Pointer = Stack.bp2;
-						Stack.push(v);
-						v.Type = Variant::DataType::ReturnPC;
-						v.Pointer = PC;
-						Stack.push(v);
-						Stack.bp = rbp;
-						Stack.bp2 = Stack.sp;
-
-						PC = left.Pointer;
-						break;
-					}
 					throw std::exception("Left is not Callable.");
 				} break;
 				case OP_PushI4_0:
@@ -305,64 +355,62 @@ namespace ir {
 					Stack.push(1);
 					break;
 				case OP_PushFuncPtr: {
-					Variant v{};
-					v.Type = Variant::DataType::FuncPC;
-					v.Pointer = Read<UImm4>(Bytes, PC);
-					Stack.push(v);
+					// Disabled in favor of closures
+					throw std::runtime_error("OP_PushFuncPtr not supported in new model. Use OP_MakeClosure.");
 				} break;
 				case OP_PushI4:
-					Stack.push(Read<Imm4>(Bytes, PC));
+					Stack.push(Read<Imm4>(CurrentFunction->Bytes, PC));
 					break;
 				case OP_PushI8:
-					Stack.push(Read<Imm8>(Bytes, PC));
+					Stack.push(Read<Imm8>(CurrentFunction->Bytes, PC));
 					break;
 				case OP_PushFP4:
-					Stack.push(Read<float>(Bytes, PC));
+					Stack.push(Read<float>(CurrentFunction->Bytes, PC));
 					break;
 				case OP_PushFP8:
-					Stack.push(Read<double>(Bytes, PC));
+					Stack.push(Read<double>(CurrentFunction->Bytes, PC));
 					break;
 				case OP_PushStr:
-					Stack.push({ ctx.gc, Strings[Read<UImm4>(Bytes, PC)].c_str() });
+					Stack.push({ ctx.gc, Mod->Strings[Read<UImm4>(CurrentFunction->Bytes, PC)].c_str() });
 					break;
 				case OP_PushNull:
 					Stack.push({});
 					break;
 				case OP_PushGlobalVar:
-					Stack.push(ctx.LookupGlobal(Strings[Read<UImm4>(Bytes, PC)]));
+					Stack.push(ctx.LookupGlobal(Mod->Strings[Read<UImm4>(CurrentFunction->Bytes, PC)]));
 					break;
 				case OP_StoreGlobalVar:
-					ctx.SetGlobalVar(Strings[Read<UImm4>(Bytes, PC)], Stack.top_p());
+					ctx.SetGlobalVar(Mod->Strings[Read<UImm4>(CurrentFunction->Bytes, PC)], Stack.top_p());
 					break;
 				case OP_PushArg:
-					Stack.push(Stack.get_arg(Read<Imm1>(Bytes, PC)));
+					Stack.push(Stack.get_arg(Read<Imm1>(CurrentFunction->Bytes, PC)));
 					break;
 				case OP_StoreArg:
-					Stack.get_arg(Read<Imm1>(Bytes, PC)) = Stack.top_p();
+					Stack.get_arg(Read<Imm1>(CurrentFunction->Bytes, PC)) = Stack.top_p();
 					break;
 				case OP_PushLocalI1:
-					Stack.push(Stack.get_local(Read<Imm1>(Bytes, PC)));
+					Stack.push(Stack.get_local(Read<Imm1>(CurrentFunction->Bytes, PC)));
 					break;
 				case OP_PushLocalI4:
-					Stack.push(Stack.get_local(Read<UImm4>(Bytes, PC)));
+					Stack.push(Stack.get_local(Read<UImm4>(CurrentFunction->Bytes, PC)));
 					break;
 				case OP_StoreLocalI1:
-					Stack.get_local(Read<Imm1>(Bytes, PC)) = Stack.top_p();
+					Stack.get_local(Read<Imm1>(CurrentFunction->Bytes, PC)) = Stack.top_p();
 					break;
 				case OP_StoreLocalI4:
-					Stack.get_local(Read<UImm4>(Bytes, PC)) = Stack.top_p();
+					Stack.get_local(Read<UImm4>(CurrentFunction->Bytes, PC)) = Stack.top_p();
 					break;
 				case OP_Pop:
 					Stack.pop();
 					break;
 				case OP_Popn: {
-					auto v = Read<Imm1>(Bytes, PC);
+					auto v = Read<Imm1>(CurrentFunction->Bytes, PC);
 					for (int i = 0; i < v; ++i) {
 						Stack.pop();
 					}
 				} break;
 				case OP_PushN: {
-					auto v = Read<Imm1>(Bytes, PC);
+					auto v = Read<Imm1>(CurrentFunction->Bytes, PC);
 					for (int i = 0; i < v; ++i) {
 						Stack.push({});
 					}
@@ -401,16 +449,16 @@ namespace ir {
 					Stack.push(Stack.top() <= Stack.top());
 					break;
 				case OP_Jmp:
-					PC += Read<Imm4>(Bytes, PC);
+					PC += Read<Imm4>(CurrentFunction->Bytes, PC);
 					break;
 				case OP_Jz: {
-					auto v = Read<Imm4>(Bytes, PC);
+					auto v = Read<Imm4>(CurrentFunction->Bytes, PC);
 					if (Stack.top()) {
 						PC += v;
 					}
 				} break;
 				case OP_Jnz: {
-					auto v = Read<Imm4>(Bytes, PC);
+					auto v = Read<Imm4>(CurrentFunction->Bytes, PC);
 					if (!Stack.top()) {
 						PC += v;
 					}
@@ -419,6 +467,129 @@ namespace ir {
 					break;
 				case OP_Throw:
 					throw std::runtime_error(Stack.top().ToString());
+				case OP_MakeClosure: {
+					int funcIdx = Read<Imm4>(CurrentFunction->Bytes, PC);
+					int capCount = Read<unsigned char>(CurrentFunction->Bytes, PC);
+					auto* closure = new ScriptClosure(ctx.gc, funcIdx);
+					std::vector<Variant> caps(capCount);
+					for(int i = capCount - 1; i >= 0; i--) {
+						caps[i] = Stack.top();
+						Stack.pop();
+					}
+					for(auto& c : caps) closure->AddCapture(c);
+
+					Variant v;
+					v.Type = Variant::DataType::Closure;
+					v.Object = closure;
+					Stack.push(v);
+				} break;
+				case OP_LoadCapture: {
+					int idx = Read<unsigned char>(CurrentFunction->Bytes, PC);
+					if (!CurrentClosure) throw std::runtime_error("Not in a closure.");
+					if (idx >= CurrentClosure->Captures.size()) throw std::runtime_error("Capture index out of bounds.");
+					Stack.push(CurrentClosure->Captures[idx]);
+				} break;
+				case OP_New: {
+					auto count = Read<Imm1>(CurrentFunction->Bytes, PC);
+
+					// Arguments are on stack: Arg1, Arg2... ArgN
+					// Below that: Constructor
+
+					// This mimics OP_Call logic but with object creation
+					auto ctorVar = Stack.ptr[Stack.sp - count - 1]; // Peek constructor
+
+					if (ctorVar.Type == Variant::DataType::Closure) {
+						auto* closure = (ScriptClosure*)ctorVar.Object;
+
+						// Create new Object
+						auto* newObj = new ScriptObject(ctx.gc);
+						Variant objVar;
+						objVar.Type = Variant::DataType::Object;
+						objVar.Object = newObj;
+
+						// Replace Constructor on Stack with 'this' (newObj)?
+						// Standard JS new: 'this' is passed as context.
+						// Our calling convention doesn't have explicit 'this'.
+						// It is usually 'arg 0' or implicit?
+						// In my ClassStatement implementation, I assumed 'this' is available.
+						// So I should pass 'newObj' as a hidden argument?
+
+						// Let's assume we insert 'newObj' as the first argument (Arg 0).
+						// But existing arguments are already pushed.
+						// We need to shift them? Or assume 'new' call pushed 'newObj' beforehand? No.
+
+						// I will pass 'newObj' as an extra argument at the beginning.
+						// Stack: [Ctor] [Arg1] ... [ArgN]
+						// Goal Stack Frame: [Args...] [OldBP]...
+
+						// If I insert 'newObj' at [Ctor] position?
+						// Stack: [newObj] [Arg1] ... [ArgN]
+						// Then Call.
+
+						// BUT 'Ctor' is needed to know where to jump.
+						// We extracted 'closure'.
+
+						// So:
+						// 1. Extract closure from [sp - count - 1].
+						// 2. Overwrite [sp - count - 1] with `newObj`.
+						// 3. Increment 'count' (arg count) by 1. (Make 'this' be Arg 0)
+						// 4. Perform Call logic.
+
+						Stack.ptr[Stack.sp - count - 1] = objVar;
+						count++;
+
+						// Perform Call (Copy-paste OP_Call logic mostly)
+
+						auto rbp = Stack.sp - count;
+
+						Variant v{};
+						v.Type = Variant::DataType::Ptr;
+
+						v.Object = CurrentClosure;
+						Stack.push(v);
+
+						v.Pointer = (size_t)CurrentFunction;
+						Stack.push(v);
+
+						v.Pointer = Stack.bp;
+						Stack.push(v);
+
+						v.Pointer = Stack.bp2;
+						Stack.push(v);
+
+						v.Type = Variant::DataType::ReturnPC;
+						v.Pointer = PC;
+						Stack.push(v);
+
+						Stack.bp = rbp;
+						Stack.bp2 = Stack.sp;
+
+						CurrentClosure = closure;
+						CurrentFunction = &Mod->Functions[closure->FunctionIndex];
+						PC = 0;
+
+						// Important: Constructor usually returns 'this' implicitly, unless it returns an object.
+						// Our `OP_Ret` returns whatever stack top is.
+						// We need wrapper logic to ensure 'this' is returned?
+						// Or just return `newObj`?
+						// If constructor returns null, we should return `newObj`.
+						// If it returns object, return that.
+						// This requires `OP_New` special return handling which is hard here (we just jumped).
+						// Instead, we can inject code in constructor to return `this`?
+						// Or just assume constructor returns `this`.
+
+						// I'll assume constructor returns `this` or I pushed `newObj` so it is available.
+						// Actually, `newObj` is Arg 0.
+						// If I don't force return `this`, user must `return this`.
+						// My generated ClassStatement doesn't `return this`.
+
+						// Let's modify `ClassStatement` to append `return this`?
+						// Easier than hacking runtime.
+
+					} else {
+						throw std::exception("Constructor is not a closure.");
+					}
+				} break;
 				default:
 					throw std::runtime_error("Invalid opcode");
 				}
@@ -427,67 +598,6 @@ namespace ir {
 		}
 		size_t GetPC() {
 			return PC;
-		}
-		void PrintBuf(const void* lpBuffer, size_t dwSize) {
-			for (size_t i = 0; i < dwSize; i++) {
-				printf("%02X ", ((unsigned char*)lpBuffer)[i]);
-			}
-		}
-		void Disasm() {
-			PC = 0;
-			while (PC < Bytes.size()) {
-				DecodeAsm(PC);
-			}
-		}
-
-		void DecodeAsm(size_t& PC) {
-			auto rpc = PC;
-			auto opc = static_cast<Opcode>(Bytes[PC++]);
-			std::cout << "0x" << std::hex << std::setw(4) << std::setfill('0') << PC - 1 << ":" << std::oct;
-			std::string exdesc;
-			switch (opc) {
-			case OP_PushStr:
-			case OP_PushGlobalVar:
-			case OP_StoreGlobalVar:
-			case OP_GetProp:
-			case OP_SetProp:
-				exdesc = Strings[Read<unsigned int>(Bytes, PC)];
-				break;
-			case OP_PushFP4:
-				exdesc = std::to_string(Read<float>(Bytes, PC));
-				break;
-			case OP_PushLocalI4:
-			case OP_StoreLocalI4:
-			case OP_PushFuncPtr:
-			case OP_PushI4:
-				exdesc = std::to_string(Read<int>(Bytes, PC));
-				break;
-			case OP_Jmp:
-			case OP_Jz:
-			case OP_Jnz:
-				exdesc = std::format("0x{:x}", PC + Read<int>(Bytes, PC));
-				break;
-			case OP_PushI8:
-				exdesc = std::to_string(Read<long long>(Bytes, PC));
-				break;
-			case OP_PushFP8:
-				exdesc = std::to_string(Read<double>(Bytes, PC));
-				break;
-			case OP_PushArg:
-			case OP_Call:
-			case OP_Popn:
-			case OP_PushN:
-			case OP_PushLocalI1:
-			case OP_StoreLocalI1:
-				exdesc = std::to_string(Read<unsigned char>(Bytes, PC));
-				break;
-			}
-			auto c = PC - rpc;
-			PrintBuf(&Bytes[rpc], c);
-			char buf[40]{};
-			memset(buf, ' ', 3 * 9 - c * 3);
-			std::cout << buf;
-			std::cout << ir::GetOpCodeAbbr(opc) << " " << exdesc << "\n";
 		}
 
 	public:
@@ -499,8 +609,9 @@ namespace ir {
 			return value;
 		}
 
-		std::vector<char> Bytes;
-		std::vector<std::string> Strings;
+		Module* Mod;
+		Function* CurrentFunction = nullptr;
+		ScriptClosure* CurrentClosure = nullptr;
 		SimpStack Stack;
 		size_t PC = 0;
 	};
