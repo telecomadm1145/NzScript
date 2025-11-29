@@ -1,4 +1,4 @@
-﻿// NzScript.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
+// NzScript.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
 #include "ScriptAst.h"
@@ -371,10 +371,10 @@ int main() {
 							//	std::cout << "\u001b[38;2;255;40;40m" << ex.what() << "\u001b[38;2;255;255;255m\n";
 							//	em.Bytes.clear();
 							//}
-							if (!em.Bytes.empty()) {
-								ir::Interpreter ip(em.Bytes, { em.Strings.begin(), em.Strings.end() });
+							if (em.Mod) {
+								ir::Interpreter ip(em.Mod);
 								try {
-									ip.Disasm();
+									// ip.Disasm(); // Disasm might need update to handle Module
 									std::cout << "-------------------\n";
 									ip.Run(ctx);
 									LARGE_INTEGER li2{};

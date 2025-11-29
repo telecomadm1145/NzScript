@@ -1,6 +1,8 @@
-﻿#pragma once
+#pragma once
 #include "ScriptGC.h"
 #include <string>
+#include <vector>
+
 struct Variant {
 	using ScriptInternMethod = struct Variant (*)(class ScriptContext&, std::vector<struct Variant>&);
 	Variant() = default;
@@ -33,6 +35,7 @@ struct Variant {
 		ReturnPC,
 		FuncPC,
 		Ptr,
+		Closure, // New Type
 	} Type = DataType::Null;
 	std::string ToString() const;
 	operator bool() const {
@@ -60,6 +63,7 @@ struct Variant {
 	}
 };
 constexpr static Variant NullVariant = {};
+
 class ScriptObject : public GCObject {
 public:
 	ScriptObject(GC& gc) : GCObject(gc) {
@@ -72,10 +76,10 @@ public:
 	}
 	void Set(std::string s, Variant v) {
 		auto& v2 = Fields[s];
-		if (v2.Type == Variant::DataType::Object || v.Type == Variant::DataType::String) {
+		if (v2.Type == Variant::DataType::Object || v.Type == Variant::DataType::String || v.Type == Variant::DataType::Closure) {
 			RemoveRef(v2.Object);
 		}
-		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String) {
+		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String || v.Type == Variant::DataType::Closure) {
 			AddRef(v.Object);
 		}
 		Fields[s] = v;
@@ -85,6 +89,7 @@ public:
 		return Fields[s];
 	}
 };
+
 class ScriptArray : public ScriptObject {
 public:
 	std::vector<Variant> Variants;
@@ -98,17 +103,17 @@ public:
 			Variants.resize(index + 1);
 		}
 		auto& v2 = Variants[index];
-		if (v2.Type == Variant::DataType::Object || v.Type == Variant::DataType::String) {
+		if (v2.Type == Variant::DataType::Object || v.Type == Variant::DataType::String || v.Type == Variant::DataType::Closure) {
 			RemoveRef(v2.Object);
 		}
-		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String) {
+		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String || v.Type == Variant::DataType::Closure) {
 			AddRef(v.Object);
 		}
 		Variants[index] = v;
 		return;
 	}
 	void Add(Variant v) {
-		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String) {
+		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String || v.Type == Variant::DataType::Closure) {
 			AddRef(v.Object);
 		}
 		Variants.push_back(v);
@@ -125,6 +130,23 @@ public:
 		return Variants[index];
 	}
 };
+
+class ScriptClosure : public GCObject {
+public:
+	int FunctionIndex;
+	std::vector<Variant> Captures;
+	ScriptClosure(GC& gc, int funcIndex) : GCObject(gc), FunctionIndex(funcIndex) {}
+	const std::type_info& GetType() const noexcept override {
+		return typeid(ScriptClosure);
+	}
+	void AddCapture(Variant v) {
+		if (v.Type == Variant::DataType::Object || v.Type == Variant::DataType::String || v.Type == Variant::DataType::Closure) {
+			AddRef(v.Object);
+		}
+		Captures.push_back(v);
+	}
+};
+
 template <class T>
 T script_cast(Variant);
 template <class T>
@@ -257,6 +279,8 @@ std::string Variant::ToString() const {
 		return "{Internal Method}";
 	case DataType::String:
 		return ((GCString*)Object)->Pointer;
+	case DataType::Closure:
+		return "{Closure}";
 	default:
 		return "Unknown";
 	}

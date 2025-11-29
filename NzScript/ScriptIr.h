@@ -1,10 +1,11 @@
-﻿#pragma once
+#pragma once
 #include <vector>
 #include <string>
 #include <set>
 #include <stack>
 #include <stdexcept>
 #include <stack>
+#include <deque>
 #include "ScriptVariant.h"
 #include "ScriptContext.h"
 /*
@@ -138,6 +139,11 @@ namespace ir {
 		OP_MoveNext,
 		OP_BeginFor,
 
+		// New instructions
+		OP_MakeClosure, // imm4 (function index), imm1 (capture count)
+		OP_LoadCapture, // imm1 (index)
+		OP_New,			// imm1 (arg count) - Expects Constructor on Stack
+
 		// No operation
 		OP_Nop = 0xff,
 	};
@@ -261,10 +267,44 @@ namespace ir {
 			return "Throw";
 		case ir::OP_MoveNext:
 			return "MoveNext";
+		case ir::OP_MakeClosure:
+			return "MakeClosure";
+		case ir::OP_LoadCapture:
+			return "LoadCapture";
+		case ir::OP_New:
+			return "New";
 		default:
 			return "Unknown";
 		}
 	}
+
+	struct Function {
+		std::vector<char> Bytes;
+		std::vector<std::string> Arguments;
+		std::vector<std::string> LocalVariables;
+		std::vector<std::string> Captures;
+		std::string Name;
+	};
+
+	struct Module {
+		// Use deque to avoid pointer invalidation on push_back
+		std::deque<Function> Functions;
+		std::vector<std::string> Strings;
+
+		int AddString(const std::string& str) {
+			for (size_t i = 0; i < Strings.size(); ++i) {
+				if (Strings[i] == str) return (int)i;
+			}
+			Strings.push_back(str);
+			return (int)Strings.size() - 1;
+		}
+
+		int AddFunction(Function f) {
+			Functions.push_back(f);
+			return (int)Functions.size() - 1;
+		}
+	};
+
 	class Emitter {
 	public:
 		template <class Operand>
@@ -275,10 +315,10 @@ namespace ir {
 		public:
 			Operation(Emitter* em, size_t ptr) : em(em), ptr(ptr){};
 			auto& GetOpcode() {
-				return (Opcode&)em->Bytes[ptr];
+				return (Opcode&)em->CurrentFunction->Bytes[ptr];
 			}
 			auto& GetOperand() {
-				return (Operand&)em->Bytes[ptr + 1];
+				return (Operand&)em->CurrentFunction->Bytes[ptr + 1];
 			}
 		};
 		template <>
@@ -289,7 +329,7 @@ namespace ir {
 		public:
 			Operation(Emitter* em, size_t ptr) : em(em), ptr(ptr){};
 			auto& GetOpcode() {
-				return (Opcode&)em->Bytes[ptr];
+				return (Opcode&)em->CurrentFunction->Bytes[ptr];
 			}
 		};
 		template <class Operand>
@@ -300,81 +340,91 @@ namespace ir {
 		public:
 			OperationWithString(Emitter* em, size_t ptr) : em(em), ptr(ptr){};
 			auto& GetOpcode() {
-				return (Opcode&)em->Bytes[ptr];
+				return (Opcode&)em->CurrentFunction->Bytes[ptr];
 			}
 			auto& GetOperand() {
-				return (std::string&)em->Strings[(*(Operand*)&em->Bytes[ptr + 1])];
+				return (std::string&)em->Mod->Strings[(*(Operand*)&em->CurrentFunction->Bytes[ptr + 1])];
 			}
 		};
+
 		ScriptContext* ctx = 0;
-		std::vector<char> Bytes;
-		std::vector<std::string> Strings;
+		Module* Mod;
+		Function* CurrentFunction;
+		// Pointer to parent Emitter for capturing variables
+		Emitter* Parent = nullptr;
+
+		// Helper to access Bytes of current function
+		std::vector<char>& GetBytes() { return CurrentFunction->Bytes; }
+
 		auto EmitOp(Opcode opc) {
-			Operation<void> op{ this, Bytes.size() };
-			Bytes.push_back(opc);
+			Operation<void> op{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
 			return op;
 		}
 		auto EmitOpI1(Opcode opc, unsigned char imm1) {
-			Operation<unsigned char> op{ this, Bytes.size() };
-			Bytes.push_back(opc);
+			Operation<unsigned char> op{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
 			Emit(imm1);
 			return op;
 		}
 		auto EmitOp(Opcode opc, int imm4) {
-			Operation<int> op{ this, Bytes.size() };
-			Bytes.push_back(opc);
+			Operation<int> op{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
 			Emit(imm4);
 			return op;
 		}
 		auto EmitOp(Opcode opc, long long imm8) {
-			Operation<long long> op{ this, Bytes.size() };
-			Bytes.push_back(opc);
+			Operation<long long> op{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
 			Emit(imm8);
 			return op;
 		}
 		auto EmitOp(Opcode opc, float imm4) {
-			Operation<float> op{ this, Bytes.size() };
-			Bytes.push_back(opc);
+			Operation<float> op{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
 			Emit(imm4);
 			return op;
 		}
 		auto EmitOp(Opcode opc, double imm8) {
-			Operation<double> op{ this, Bytes.size() };
-			Bytes.push_back(opc);
+			Operation<double> op{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
 			Emit(imm8);
 			return op;
 		}
 		auto EmitOp(Opcode opc, const std::string& str) {
-			OperationWithString<unsigned int> ows{ this, Bytes.size() };
-			Bytes.push_back(opc);
-
-			int i = 0;
-			bool found = false;
-			for (auto& str1 : Strings) {
-				if (str1 == str) {
-					found = true;
-					break;
-				}
-				i++;
-			}
-			if (!found) {
-				Strings.push_back(str);
-				Emit((int)Strings.size() - 1);
-				return ows;
-			}
-			Emit(i);
-
+			OperationWithString<unsigned int> ows{ this, GetBytes().size() };
+			GetBytes().push_back(opc);
+			Emit(Mod->AddString(str));
 			return ows;
 		}
 		void Emit(auto imm) {
-			Bytes.insert(Bytes.end(), (char*)&imm, (char*)(&imm + 1));
+			GetBytes().insert(GetBytes().end(), (char*)&imm, (char*)(&imm + 1));
 		}
 		void Modify(auto where, auto imm) {
 			memcpy(&*where, &imm, sizeof(imm));
 		}
 
-		std::vector<std::string> Arguments;
-		std::vector<std::string> LocalVariables;
+		// Recursively check if a variable exists in parent scope
+		bool HasVarInScope(const std::string& str) {
+			// Check Args
+			for (const auto& arg : CurrentFunction->Arguments) {
+				if (arg == str) return true;
+			}
+			// Check Captures
+			for (const auto& cap : CurrentFunction->Captures) {
+				if (cap == str) return true;
+			}
+			// Check Locals
+			for (const auto& loc : CurrentFunction->LocalVariables) {
+				if (loc == str) return true;
+			}
+
+			if (Parent) {
+				return Parent->HasVarInScope(str);
+			}
+			return false;
+		}
+
 		void EmitOpPushVar(const std::string& str) {
 			if (str == "null") {
 				EmitOp(Opcode::OP_PushNull);
@@ -382,7 +432,7 @@ namespace ir {
 			}
 			int i = 0;
 			bool found = false;
-			for (auto& str1 : Arguments) {
+			for (auto& str1 : CurrentFunction->Arguments) {
 				if (str1 == str) {
 					found = true;
 					break;
@@ -393,15 +443,32 @@ namespace ir {
 				EmitOpI1(Opcode::OP_PushArg, i);
 				return;
 			}
+
+			// Check Captures (already captured)
+			i = 0;
+			found = false;
+			for (auto& str1 : CurrentFunction->Captures) {
+				if (str1 == str) {
+					found = true;
+					break;
+				}
+				i++;
+			}
+			if (found) {
+				EmitOpI1(Opcode::OP_LoadCapture, i);
+				return;
+			}
+
 			if (ctx != nullptr) {
 				if (ctx->GlobalExists(str)) {
 					EmitOp(Opcode::OP_PushGlobalVar, str);
 					return;
 				}
 			}
+
 			i = 0;
 			found = false;
-			for (auto& str1 : LocalVariables) {
+			for (auto& str1 : CurrentFunction->LocalVariables) {
 				if (str1 == str) {
 					found = true;
 					break;
@@ -412,19 +479,26 @@ namespace ir {
 				EmitOpI1(Opcode::OP_PushLocalI1, i);
 				return;
 			}
-			else {
-				LocalVariables.push_back(str);
-				EmitOpI1(Opcode::OP_PushLocalI1, static_cast<unsigned char>(LocalVariables.size() - 1));
+
+			// If not found in current function, check parent (Capturing)
+			if (Parent && Parent->HasVarInScope(str)) {
+				CurrentFunction->Captures.push_back(str);
+				EmitOpI1(Opcode::OP_LoadCapture, (unsigned char)(CurrentFunction->Captures.size() - 1));
 				return;
 			}
+
+			// If not found anywhere, create a local variable
+			CurrentFunction->LocalVariables.push_back(str);
+			EmitOpI1(Opcode::OP_PushLocalI1, static_cast<unsigned char>(CurrentFunction->LocalVariables.size() - 1));
 		}
+
 		void EmitOpStoreVar(const std::string& str) {
 			if (str == "null") {
 				return;
 			}
 			int i = 0;
 			bool found = false;
-			for (auto& str1 : Arguments) {
+			for (auto& str1 : CurrentFunction->Arguments) {
 				if (str1 == str) {
 					found = true;
 					break;
@@ -435,6 +509,7 @@ namespace ir {
 				EmitOpI1(Opcode::OP_StoreArg, i);
 				return;
 			}
+
 			if (ctx != nullptr) {
 				if (ctx->GlobalExists(str)) {
 					EmitOp(Opcode::OP_StoreGlobalVar, str);
@@ -443,7 +518,7 @@ namespace ir {
 			}
 			i = 0;
 			found = false;
-			for (auto& str1 : LocalVariables) {
+			for (auto& str1 : CurrentFunction->LocalVariables) {
 				if (str1 == str) {
 					found = true;
 					break;
@@ -454,11 +529,15 @@ namespace ir {
 				EmitOpI1(Opcode::OP_StoreLocalI1, i);
 				return;
 			}
-			else {
-				LocalVariables.push_back(str);
-				EmitOpI1(Opcode::OP_StoreLocalI1, static_cast<unsigned char>(LocalVariables.size() - 1));
-				return;
-			}
+
+			// Store to capture? (Not implemented, usually complex)
+			// If variable exists in parent, we might want to capture it and store to it?
+			// But since we copy by value for simple closures usually, or we need reference types.
+			// Let's assume for now we only support storing to locals/globals.
+			// Or create a new local.
+
+			CurrentFunction->LocalVariables.push_back(str);
+			EmitOpI1(Opcode::OP_StoreLocalI1, static_cast<unsigned char>(CurrentFunction->LocalVariables.size() - 1));
 		}
 		enum LateBindPointType {
 			Break,
@@ -475,10 +554,10 @@ namespace ir {
 		void EmitOpLate(Opcode opc, LateBindPointType imm4_late) {
 			LateBindPoint lbp;
 			lbp.Type = imm4_late;
-			lbp.Where = Bytes.size();
+			lbp.Where = GetBytes().size();
 			LateBinds.emplace_back(lbp);
 
-			Bytes.push_back(opc);
+			GetBytes().push_back(opc);
 			Emit((int)0);
 		}
 		void EvalLateBinds(size_t brk, size_t cont) {
@@ -487,12 +566,12 @@ namespace ir {
 				case LateBindPointType::Break:
 					if (brk == (size_t)-1)
 						throw std::exception("Break bind doesn't exist.");
-					Modify(&Bytes[p.Where + 1], (int)((long long)brk - (long long)p.Where) - 5);
+					Modify(&GetBytes()[p.Where + 1], (int)((long long)brk - (long long)p.Where) - 5);
 					break;
 				case LateBindPointType::Continue:
 					if (cont == (size_t)-1)
 						throw std::exception("Continue bind doesn't exist.");
-					Modify(&Bytes[p.Where + 1], (int)((long long)cont - (long long)p.Where) - 5);
+					Modify(&GetBytes()[p.Where + 1], (int)((long long)cont - (long long)p.Where) - 5);
 					break;
 				}
 			}
